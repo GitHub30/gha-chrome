@@ -3,89 +3,197 @@
 <meta charset="utf-8">
 <title>Remote Chrome</title>
 <style>
-  body { margin: 0; height: 100vh; display: flex; flex-direction: column; background: #202124; font: 14px sans-serif }
+  body { margin: 0; height: 100vh; display: flex; flex-direction: column; background: #202124; color: #fff; font: 13px sans-serif }
+  button, input, select { border: 0; border-radius: 14px; padding: 6px 12px; background: #3c4043; color: inherit; font: inherit }
+  #tabs { display: flex; gap: 4px; padding: 6px 6px 0 }
+  .tab { display: flex; flex: 0 1 220px; min-width: 40px; border-radius: 8px 8px 0 0; background: #292a2d }
+  .tab.active { background: #5f6368 }
+  .tab button { background: none }
+  .tab .title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left }
+  .tab .close { padding: 6px 8px }
   form { display: flex; gap: 6px; padding: 6px }
-  button, #url { border: 0; border-radius: 14px; padding: 6px 12px; background: #3c4043; color: #fff; font: inherit }
-  #url { flex: 1 }
+  #url { flex: 1; min-width: 0 }
   #view { flex: 1; min-height: 0; position: relative; display: flex; justify-content: center; align-items: flex-start }
   #screen { max-width: 100%; max-height: 100%; user-select: none }
   #keys { position: absolute; width: 1px; height: 1px; opacity: 0; border: 0; padding: 0; resize: none }
 </style>
+<div id="tabs"><button type="button" id="new" aria-label="新しいタブ">＋</button></div>
 <form id="bar">
   <button type="button" id="back" aria-label="戻る">←</button>
   <button type="button" id="forward" aria-label="進む">→</button>
   <button type="button" id="reload" aria-label="再読み込み">⟳</button>
   <input id="url" aria-label="URL" autocomplete="off" spellcheck="false">
+  <select id="size" aria-label="画面サイズ">
+    <option value="">ウィンドウに合わせる</option>
+    <option>1920x1080</option>
+    <option>1280x720</option>
+  </select>
 </form>
 <div id="view"><textarea id="keys" aria-label="キー入力"></textarea><img id="screen" alt="Chromeの画面" draggable="false"></div>
 <script>
-const WIDTH = 1280, HEIGHT = 720;
 const $ = id => document.getElementById(id);
-const screen_ = $('screen'), keys = $('keys'), url = $('url');
+const view = $('view'), image = $('screen'), keys = $('keys'), url = $('url');
 const pending = new Map();
-let ws, nextId = 0;
+const tabs = new Map(); // targetId -> { info, element, session }
+let ws, nextId = 0, active, width, height;
 
-function send(method, params = {}) {
+function call(method, params = {}, sessionId) {
   if (ws.readyState !== WebSocket.OPEN) return Promise.resolve({});
   const id = ++nextId;
-  ws.send(JSON.stringify({ id, method, params }));
+  ws.send(JSON.stringify({ id, method, params, sessionId }));
   return new Promise(resolve => pending.set(id, resolve));
+}
+// Sends a command to the page in the active tab.
+function send(method, params) {
+  const session = tabs.get(active)?.session;
+  return session ? call(method, params, session) : Promise.resolve({});
 }
 
 const events = {
-  'Page.screencastFrame'({ data, sessionId }) {
-    screen_.src = 'data:image/jpeg;base64,' + data;
-    document.documentElement.dataset.ready = '';
-    send('Page.screencastFrameAck', { sessionId });
+  'Target.targetCreated'({ targetInfo: info }) {
+    if (info.type !== 'page' || tabs.has(info.targetId)) return;
+    const element = document.createElement('div');
+    const title = document.createElement('button'), close = document.createElement('button');
+    element.className = 'tab';
+    title.type = close.type = 'button';
+    title.className = 'title';
+    title.onclick = () => activate(info.targetId);
+    close.className = 'close';
+    close.textContent = '×';
+    close.ariaLabel = 'タブを閉じる';
+    close.onclick = () => closeTab(info.targetId);
+    element.append(title, close);
+    $('new').before(element);
+    tabs.set(info.targetId, { info, element });
+    render(info.targetId);
+    // Follow tabs opened by the page or the + button, as Chrome does.
+    if (!active || info.openerId === active) activate(info.targetId);
   },
-  'Page.frameNavigated'({ frame }) { if (!frame.parentId) url.value = frame.url; },
-  'Page.navigatedWithinDocument'({ frameId, url: u }) { if (frameId === mainFrame) url.value = u; },
-  // There is only one view, so open would-be new tabs in it.
-  'Page.windowOpen'({ url: u }) { if (u) send('Page.navigate', { url: u }); },
+  'Target.targetInfoChanged'({ targetInfo: info }) {
+    if (!tabs.has(info.targetId)) return;
+    tabs.get(info.targetId).info = info;
+    render(info.targetId);
+  },
+  'Target.targetDestroyed'({ targetId }) {
+    if (!tabs.has(targetId)) return;
+    const ids = [...tabs.keys()], index = ids.indexOf(targetId);
+    tabs.get(targetId).element.remove();
+    tabs.delete(targetId);
+    if (targetId !== active) return;
+    active = undefined;
+    image.removeAttribute('src');
+    const next = ids[index + 1] ?? ids[index - 1];
+    if (next) activate(next);
+  },
+  'Page.screencastFrame'({ data, sessionId: frame }, session) {
+    call('Page.screencastFrameAck', { sessionId: frame }, session);
+    if (session !== tabs.get(active)?.session) return;
+    image.src = 'data:image/jpeg;base64,' + data;
+  },
+  'Page.javascriptDialogOpening'({ type, message, defaultPrompt }, session) {
+    const answer = type === 'prompt' ? prompt(message, defaultPrompt)
+      : type === 'alert' ? alert(message) ?? true : confirm(message || 'このページを離れますか？');
+    call('Page.handleJavaScriptDialog',
+      { accept: answer !== false && answer !== null, promptText: type === 'prompt' ? answer ?? '' : undefined }, session);
+  },
 };
-let mainFrame;
+
+function render(id) {
+  const { info, element } = tabs.get(id);
+  const label = info.title || info.url || '新しいタブ';
+  element.firstChild.textContent = label === 'about:blank' ? '新しいタブ' : label;
+  element.firstChild.title = label;
+  element.classList.toggle('active', id === active);
+  if (id === active && document.activeElement !== url) url.value = info.url === 'about:blank' ? '' : info.url;
+}
+
+async function activate(id) {
+  if (id === active) return;
+  const previous = tabs.get(active);
+  active = id;
+  if (previous?.session) call('Page.stopScreencast', {}, previous.session);
+  url.blur();
+  for (const key of tabs.keys()) render(key);
+  const tab = tabs.get(id);
+  if (!tab.session) {
+    const { sessionId } = await call('Target.attachToTarget', { targetId: id, flatten: true });
+    tab.session = sessionId;
+    call('Page.enable', {}, sessionId);
+  }
+  if (id !== active) return;
+  call('Target.activateTarget', { targetId: id });
+  resize();
+  (tab.info.url === 'about:blank' ? url : keys).focus();
+}
+
+async function newTab() {
+  const { targetId } = await call('Target.createTarget', { url: 'about:blank' });
+  if (tabs.has(targetId)) activate(targetId);
+}
+async function closeTab(id) {
+  // Closing the last tab would quit Chrome.
+  if (tabs.size === 1) await newTab();
+  call('Target.closeTarget', { targetId: id });
+}
+
+function resize() {
+  [width, height] = $('size').value ? $('size').value.split('x').map(Number)
+    : [Math.max(320, view.clientWidth), Math.max(240, view.clientHeight)];
+  send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
+  send('Page.stopScreencast');
+  send('Page.startScreencast', { format: 'jpeg', quality: 80, maxWidth: width, maxHeight: height });
+}
+let resizeTimer;
+new ResizeObserver(() => { clearTimeout(resizeTimer); resizeTimer = setTimeout(resize, 200); }).observe(view);
+$('size').onchange = () => { resize(); keys.focus(); };
+
+// Chrome does not announce every title change.
+setInterval(async () => {
+  if (!active || document.hidden) return;
+  const { targetInfo } = await call('Target.getTargetInfo', { targetId: active });
+  if (targetInfo) events['Target.targetInfoChanged']({ targetInfo });
+}, 1000);
 
 function connect() {
   ws = new WebSocket(location.href.replace(/^http/, 'ws').replace(/[?#].*/, '') + 'ws');
-  ws.onopen = async () => {
-    send('Page.enable');
-    send('Emulation.setDeviceMetricsOverride', { width: WIDTH, height: HEIGHT, deviceScaleFactor: 1, mobile: false });
-    send('Page.startScreencast', { format: 'jpeg', quality: 80, maxWidth: WIDTH, maxHeight: HEIGHT });
-    const { frameTree } = await send('Page.getFrameTree');
-    mainFrame = frameTree.frame.id;
-    url.value = frameTree.frame.url;
-  };
+  ws.onopen = () => call('Target.setDiscoverTargets', { discover: true });
   ws.onmessage = ({ data }) => {
     const msg = JSON.parse(data);
     if (msg.id) { pending.get(msg.id)?.(msg.result ?? {}); pending.delete(msg.id); }
-    else events[msg.method]?.(msg.params);
+    else events[msg.method]?.(msg.params, msg.sessionId);
   };
-  ws.onclose = () => { pending.clear(); setTimeout(connect, 1000); };
+  ws.onclose = () => {
+    pending.clear();
+    for (const { element } of tabs.values()) element.remove();
+    tabs.clear();
+    active = undefined;
+    setTimeout(connect, 1000);
+  };
 }
 connect();
 
 const modifiers = e => e.altKey | e.ctrlKey << 1 | e.metaKey << 2 | e.shiftKey << 3;
 const BUTTONS = ['left', 'middle', 'right'];
 function mouse(type, e, extra) {
-  const r = screen_.getBoundingClientRect();
+  const r = image.getBoundingClientRect();
   send('Input.dispatchMouseEvent', {
     type, modifiers: modifiers(e), buttons: e.buttons,
-    x: (e.clientX - r.left) * WIDTH / r.width, y: (e.clientY - r.top) * HEIGHT / r.height, ...extra,
+    x: (e.clientX - r.left) * width / r.width, y: (e.clientY - r.top) * height / r.height, ...extra,
   });
 }
-screen_.onmousedown = e => {
+image.onmousedown = e => {
   e.preventDefault(); keys.focus();
   mouse('mousePressed', e, { button: BUTTONS[e.button], clickCount: e.detail });
 };
-screen_.onmouseup = e => mouse('mouseReleased', e, { button: BUTTONS[e.button], clickCount: e.detail });
+image.onmouseup = e => mouse('mouseReleased', e, { button: BUTTONS[e.button], clickCount: e.detail });
 let lastMove = 0;
-screen_.onmousemove = e => {
+image.onmousemove = e => {
   if (e.timeStamp - lastMove < 30) return;
   lastMove = e.timeStamp;
   mouse('mouseMoved', e, { button: e.buttons & 1 ? 'left' : 'none' });
 };
-screen_.oncontextmenu = e => e.preventDefault();
-screen_.addEventListener('wheel', e => {
+image.oncontextmenu = e => e.preventDefault();
+image.addEventListener('wheel', e => {
   e.preventDefault();
   mouse('mouseWheel', e, { deltaX: e.deltaX, deltaY: e.deltaY });
 }, { passive: false });
@@ -109,16 +217,18 @@ keys.onpaste = e => { e.preventDefault(); send('Input.insertText', { text: e.cli
 $('bar').onsubmit = e => {
   e.preventDefault();
   const u = url.value.trim();
-  send('Page.navigate', { url: /^[a-z][a-z0-9+.-]*:/i.test(u) ? u : 'https://' + u });
+  if (!u) return;
+  send('Page.navigate', { url: /^([a-z][a-z0-9+.-]*:\/\/|about:|data:)/i.test(u) ? u : 'https://' + u });
   keys.focus();
 };
-async function history_(step) {
+async function go(step) {
   const { currentIndex, entries } = await send('Page.getNavigationHistory');
-  const entry = entries[currentIndex + step];
+  const entry = entries?.[currentIndex + step];
   if (entry) send('Page.navigateToHistoryEntry', { entryId: entry.id });
 }
-$('back').onclick = () => history_(-1);
-$('forward').onclick = () => history_(1);
+$('back').onclick = () => go(-1);
+$('forward').onclick = () => go(1);
 $('reload').onclick = () => send('Page.reload');
+$('new').onclick = newTab;
 </script>
 </html>
