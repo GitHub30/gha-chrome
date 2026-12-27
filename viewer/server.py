@@ -1,19 +1,23 @@
 """Serve the viewer page and relay its WebSocket to Chrome's DevTools port.
 
 Usage: VIEWER_TOKEN=<secret> python3 server.py
-Every request must start with /<secret>/. Only the standard library is used.
+Everything but the password form at / is under /<secret>/. Only the standard library is used.
 """
 import asyncio
 import hmac
 import json
 import os
 import pathlib
+import urllib.parse
 import urllib.request
 
 PORT = int(os.environ.get("VIEWER_PORT", "6080"))
 CDP_PORT = int(os.environ.get("CDP_PORT", "9222"))
 TOKEN = os.environ["VIEWER_TOKEN"]
 PAGE = pathlib.Path(__file__).with_name("index.html").read_bytes()
+LOGIN = b"""<!DOCTYPE html><meta charset="utf-8"><title>Remote Chrome</title>
+<form onsubmit="location.href = '/' + encodeURIComponent(p.value) + '/'; return false">
+<label>Password <input id="p" type="password" autofocus required></label> <button>Open</button></form>"""
 
 
 def page_target():
@@ -56,7 +60,13 @@ async def handle(reader, writer):
     try:
         head = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), 10)
         request, *headers = head.decode("latin-1").rstrip().split("\r\n")
-        _, token, path = request.split(" ")[1].split("/", 2)
+        target = request.split(" ")[1]
+        if target == "/":
+            writer.write(response("200 OK", LOGIN))
+            await writer.drain()
+            return
+        _, token, path = target.split("/", 2)
+        token = urllib.parse.unquote(token)
         if not hmac.compare_digest(token.encode(), TOKEN.encode()):
             writer.write(response("404 Not Found"))
         elif path == "ws":

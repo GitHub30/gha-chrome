@@ -1,40 +1,33 @@
-# Opens Chrome on the runner to a remote viewer through a Cloudflare Quick Tunnel.
-# Logs and artifacts are public, so the URL is only published encrypted with PUBLIC_KEY.
+# Opens Chrome on the runner in your browser through a Cloudflare Quick Tunnel.
+# Run it from the Actions tab, then open the URL shown in the "Open this URL" step.
+#
+# In a public repository anyone can read that URL. To require a password, add a
+# repository secret named VIEWER_PASSWORD. Without it, the URL alone grants access.
+name: Chrome Tunnel
+
 on:
-  push:
-    branches: [claude/epic-mccarthy-k0yaz1]
-    paths: [.github/workflows/chrome-tunnel.yml, viewer/**]
+  workflow_dispatch:
 
 permissions: {}
 
 jobs:
   tunnel:
     runs-on: ubuntu-slim
-    timeout-minutes: 8
+    timeout-minutes: 14
     env:
       CHROME_URL: https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb
-      PUBLIC_KEY: |
-        -----BEGIN PUBLIC KEY-----
-        MIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAxAe2UWkBEMvTd5h8PcCD
-        V5n3zC75JkKBvPjULAZauanF+FcBdVuckyX63O4vz881ZnaExWtl3QE9Xv+mJHsv
-        375b/TS/DokHoPAmHTPoCyogMOu5T2w3ANguQMdJ5XXyyGckvx95/JsaTsygKlEp
-        FjjgqNJrnPph+IVQi+DLR5+V17ozQC6LRduLeyVSODJhRCIkHDTcI16YraTlSR7Z
-        VbaKvhLbF41dlZEKIZMA0VQAy0xQGkEyeq0SFVOfpbEQ1D3riGTdf9IpTppoFA61
-        r2djlXx/+g6sfjuau2U/EGYMv6WQjd+8DIgsFKGqvkTIZtNShWW87NOsV+pgkOLd
-        BJGhvDS9dx6OXWlep6XuEVfc1MmcGiaQxpn/+Cq5CBVH4gKgiBwdCAoe2IZilEat
-        MEN6BEw3BazQNAdn3t/WXd+WhMe1d9jKZx6uecSWRVzfLGWegjIEac93iXTb2WAa
-        lO7KXZrca9wnrlxW65RlXvKIdA77eqcj+6iCmfG8J/n1AgMBAAE=
-        -----END PUBLIC KEY-----
     steps:
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
       # Runs in the background while Chrome is being restored.
       - name: Start viewer, tunnel and font download
+        env:
+          VIEWER_PASSWORD: ${{ secrets.VIEWER_PASSWORD }}
         run: |
-          token=$(openssl rand -hex 16)
-          echo "::add-mask::$token"
-          echo "$token" > "$RUNNER_TEMP/token"
+          token=${VIEWER_PASSWORD:-$(openssl rand -hex 16)}
+          # With a password, the URL alone is not enough and the viewer asks for it.
+          if [ -z "$VIEWER_PASSWORD" ]; then echo "$token/" > "$RUNNER_TEMP/path"; else : > "$RUNNER_TEMP/path"; fi
           VIEWER_TOKEN=$token setsid nohup python3 viewer/server.py > "$RUNNER_TEMP/viewer.log" 2>&1 &
           cat > "$RUNNER_TEMP/tunnel.sh" <<'EOF'
           curl -fsSLo cloudflared https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64
@@ -72,8 +65,12 @@ jobs:
       - name: Restore Google Chrome
         if: steps.cache.outputs.cache-hit == 'true'
         run: sudo tar --zstd -xPf ~/chrome.tar.zst
-      - name: Start Chrome and publish encrypted URL
+      - name: Start Chrome
         run: |
+          # The viewer controls Chrome completely, so keep it away from the runner's files.
+          sudo mkdir -p /etc/opt/chrome/policies/managed
+          echo '{"URLBlocklist": ["file://*", "view-source:*", "169.254.169.254"]}' |
+            sudo tee /etc/opt/chrome/policies/managed/tunnel.json > /dev/null
           cd "$RUNNER_TEMP"
           setsid nohup google-chrome --headless --no-sandbox --no-first-run --remote-debugging-port=9222 \
             --user-data-dir="$RUNNER_TEMP/profile" "https://github.com/$GITHUB_REPOSITORY" > chrome.log 2>&1 &
@@ -84,14 +81,12 @@ jobs:
             sleep 0.2
           done
           if [ -z "$ready" ]; then echo "Chrome or tunnel did not start"; tail -5 chrome.log; grep -E 'ERR|failed' tunnel.log; exit 1; fi
-          echo "::add-mask::$url"
-          echo "$PUBLIC_KEY" > public.pem
-          printf '%s/%s/' "$url" "$(cat token)" |
-            openssl pkeyutl -encrypt -pubin -inkey public.pem -pkeyopt rsa_padding_mode:oaep -out connection.enc
-      - uses: actions/upload-artifact@v6
-        with:
-          name: connection
-          path: ${{ runner.temp }}/connection.enc
-          retention-days: 1
-      - name: Keep tunnel open
-        run: sleep 240
+          echo "$url/$(cat path)" > url
+      - name: Open this URL
+        run: |
+          url=$(cat "$RUNNER_TEMP/url")
+          echo "$url"
+          echo "::notice title=Chrome::$url"
+          echo "[$url]($url)" >> "$GITHUB_STEP_SUMMARY"
+      - name: Keep tunnel open for 10 minutes (cancel the run to close it)
+        run: sleep 600
