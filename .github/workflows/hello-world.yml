@@ -7,3 +7,10 @@ jobs:
     runs-on: ubuntu-slim
     steps:
       - run: echo "hello world"
+      - name: Install Google Chrome
+        run: |
+          curl -fsSLo "$RUNNER_TEMP/chrome.deb" https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends "$RUNNER_TEMP/chrome.deb"
+      - run: google-chrome --version
+      - run: google-chrome --headless --no-sandbox --dump-dom 'data:text/html,<p>hello world</p>'
