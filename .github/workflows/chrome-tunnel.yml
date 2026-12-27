@@ -1,9 +1,9 @@
-# Opens Chrome on the runner to a remote viewer (noVNC) through a Cloudflare Quick Tunnel.
-# Logs and artifacts are public, so the URL and password are only published encrypted with PUBLIC_KEY.
+# Opens Chrome on the runner to a remote viewer through a Cloudflare Quick Tunnel.
+# Logs and artifacts are public, so the URL is only published encrypted with PUBLIC_KEY.
 on:
   push:
     branches: [claude/epic-mccarthy-k0yaz1]
-    paths: [.github/workflows/chrome-tunnel.yml]
+    paths: [.github/workflows/chrome-tunnel.yml, viewer/**]
 
 permissions: {}
 
@@ -12,7 +12,7 @@ jobs:
     runs-on: ubuntu-slim
     timeout-minutes: 8
     env:
-      DISPLAY: ":99"
+      CHROME_URL: https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb
       PUBLIC_KEY: |
         -----BEGIN PUBLIC KEY-----
         MIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAxAe2UWkBEMvTd5h8PcCD
@@ -26,40 +26,67 @@ jobs:
         lO7KXZrca9wnrlxW65RlXvKIdA77eqcj+6iCmfG8J/n1AgMBAAE=
         -----END PUBLIC KEY-----
     steps:
-      - name: Install Chrome, noVNC and cloudflared
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      # Runs in the background while Chrome is being restored.
+      - name: Start viewer, tunnel and font download
         run: |
-          curl -fsSLo "$RUNNER_TEMP/chrome.deb" https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb
-          curl -fsSLo "$RUNNER_TEMP/cloudflared" https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64
-          chmod +x "$RUNNER_TEMP/cloudflared"
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends "$RUNNER_TEMP/chrome.deb" xvfb x11vnc novnc websockify fonts-noto-cjk
-      - name: Start Chrome and tunnel
+          token=$(openssl rand -hex 16)
+          echo "::add-mask::$token"
+          echo "$token" > "$RUNNER_TEMP/token"
+          VIEWER_TOKEN=$token setsid nohup python3 viewer/server.py > "$RUNNER_TEMP/viewer.log" 2>&1 &
+          cat > "$RUNNER_TEMP/tunnel.sh" <<'EOF'
+          curl -fsSLo cloudflared https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64
+          chmod +x cloudflared
+          exec ./cloudflared tunnel --no-autoupdate --protocol http2 --url http://127.0.0.1:6080
+          EOF
+          cd "$RUNNER_TEMP"
+          setsid nohup bash tunnel.sh > tunnel.log 2>&1 &
+          mkdir -p ~/.fonts
+          setsid nohup curl -fsSLo ~/.fonts/NotoSansJP.ttf \
+            "https://raw.githubusercontent.com/google/fonts/main/ofl/notosansjp/NotoSansJP%5Bwght%5D.ttf" > font.log 2>&1 &
+      # The key changes whenever Chrome or the runner image's packages are updated.
+      - name: Get cache key
+        id: key
+        run: |
+          etag=$(curl -fsSI "$CHROME_URL" | tr -d '\r"' | awk 'tolower($1) == "etag:" { print $2 }')
+          test -n "$etag"
+          image=$(sha256sum /var/lib/dpkg/status | cut -c1-16)
+          echo "key=chrome-$image-$etag" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v5
+        id: cache
+        with:
+          path: ~/chrome.tar.zst
+          key: ${{ steps.key.outputs.key }}
+      - name: Install Google Chrome
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          curl -fsSLo "$RUNNER_TEMP/chrome.deb" "$CHROME_URL"
+          sudo apt-get update
+          touch "$RUNNER_TEMP/before"
+          sudo apt-get install -y --no-install-recommends "$RUNNER_TEMP/chrome.deb"
+          # Archive everything the installation added or changed.
+          sudo find /etc /opt /usr /var/lib/dpkg -cnewer "$RUNNER_TEMP/before" -print0 |
+            sudo tar --zstd -cPf ~/chrome.tar.zst --no-recursion --null -T -
+      - name: Restore Google Chrome
+        if: steps.cache.outputs.cache-hit == 'true'
+        run: sudo tar --zstd -xPf ~/chrome.tar.zst
+      - name: Start Chrome and publish encrypted URL
         run: |
           cd "$RUNNER_TEMP"
-          password=$(openssl rand -hex 4)
-          echo "::add-mask::$password"
-          x11vnc -storepasswd "$password" vncpass > /dev/null 2>&1
-
-          setsid nohup Xvfb :99 -screen 0 1280x720x24 > xvfb.log 2>&1 &
-          for _ in $(seq 20); do [ -S /tmp/.X11-unix/X99 ] && break; sleep 0.5; done
-          setsid nohup google-chrome --no-sandbox --no-first-run --no-default-browser-check \
-            --window-position=0,0 --window-size=1280,720 \
-            "https://github.com/$GITHUB_REPOSITORY" > chrome.log 2>&1 &
-          setsid nohup x11vnc -display :99 -localhost -rfbauth vncpass -forever -shared > vnc.log 2>&1 &
-          setsid nohup websockify --web /usr/share/novnc 127.0.0.1:6080 127.0.0.1:5900 > novnc.log 2>&1 &
-          setsid nohup ./cloudflared tunnel --no-autoupdate --protocol http2 --url http://127.0.0.1:6080 > tunnel.log 2>&1 &
-
-          for _ in $(seq 60); do
+          setsid nohup google-chrome --headless --no-sandbox --no-first-run --remote-debugging-port=9222 \
+            --user-data-dir="$RUNNER_TEMP/profile" "https://github.com/$GITHUB_REPOSITORY" > chrome.log 2>&1 &
+          for _ in $(seq 150); do
             url=$(grep -oE 'https://[a-z0-9-]+\.trycloudflare\.com' tunnel.log | grep -v '//api\.' | head -1) || true
-            [ -n "$url" ] && grep -q 'Registered tunnel connection' tunnel.log && break
-            sleep 1
+            if [ -n "$url" ] && grep -q 'Registered tunnel connection' tunnel.log &&
+              curl -fs -o /dev/null http://127.0.0.1:9222/json/version; then ready=1; break; fi
+            sleep 0.2
           done
-          if [ -z "$url" ]; then echo "Tunnel did not start"; grep -E 'ERR|failed' tunnel.log; exit 1; fi
+          if [ -z "$ready" ]; then echo "Chrome or tunnel did not start"; tail -5 chrome.log; grep -E 'ERR|failed' tunnel.log; exit 1; fi
           echo "::add-mask::$url"
-          curl -fsS --retry 5 --retry-connrefused -o /dev/null http://127.0.0.1:6080/vnc.html
-
           echo "$PUBLIC_KEY" > public.pem
-          printf '%s %s' "$url" "$password" |
+          printf '%s/%s/' "$url" "$(cat token)" |
             openssl pkeyutl -encrypt -pubin -inkey public.pem -pkeyopt rsa_padding_mode:oaep -out connection.enc
       - uses: actions/upload-artifact@v6
         with:

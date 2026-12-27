@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<html lang="ja">
+<meta charset="utf-8">
+<title>Remote Chrome</title>
+<style>
+  body { margin: 0; height: 100vh; display: flex; flex-direction: column; background: #202124; font: 14px sans-serif }
+  form { display: flex; gap: 6px; padding: 6px }
+  button, #url { border: 0; border-radius: 14px; padding: 6px 12px; background: #3c4043; color: #fff; font: inherit }
+  #url { flex: 1 }
+  #view { flex: 1; min-height: 0; position: relative; display: flex; justify-content: center; align-items: flex-start }
+  #screen { max-width: 100%; max-height: 100%; user-select: none }
+  #keys { position: absolute; width: 1px; height: 1px; opacity: 0; border: 0; padding: 0; resize: none }
+</style>
+<form id="bar">
+  <button type="button" id="back" aria-label="戻る">←</button>
+  <button type="button" id="forward" aria-label="進む">→</button>
+  <button type="button" id="reload" aria-label="再読み込み">⟳</button>
+  <input id="url" aria-label="URL" autocomplete="off" spellcheck="false">
+</form>
+<div id="view"><textarea id="keys" aria-label="キー入力"></textarea><img id="screen" alt="Chromeの画面" draggable="false"></div>
+<script>
+const WIDTH = 1280, HEIGHT = 720;
+const $ = id => document.getElementById(id);
+const screen_ = $('screen'), keys = $('keys'), url = $('url');
+const pending = new Map();
+let ws, nextId = 0;
+
+function send(method, params = {}) {
+  if (ws.readyState !== WebSocket.OPEN) return Promise.resolve({});
+  const id = ++nextId;
+  ws.send(JSON.stringify({ id, method, params }));
+  return new Promise(resolve => pending.set(id, resolve));
+}
+
+const events = {
+  'Page.screencastFrame'({ data, sessionId }) {
+    screen_.src = 'data:image/jpeg;base64,' + data;
+    document.documentElement.dataset.ready = '';
+    send('Page.screencastFrameAck', { sessionId });
+  },
+  'Page.frameNavigated'({ frame }) { if (!frame.parentId) url.value = frame.url; },
+  'Page.navigatedWithinDocument'({ frameId, url: u }) { if (frameId === mainFrame) url.value = u; },
+  // There is only one view, so open would-be new tabs in it.
+  'Page.windowOpen'({ url: u }) { if (u) send('Page.navigate', { url: u }); },
+};
+let mainFrame;
+
+function connect() {
+  ws = new WebSocket(location.href.replace(/^http/, 'ws').replace(/[?#].*/, '') + 'ws');
+  ws.onopen = async () => {
+    send('Page.enable');
+    send('Emulation.setDeviceMetricsOverride', { width: WIDTH, height: HEIGHT, deviceScaleFactor: 1, mobile: false });
+    send('Page.startScreencast', { format: 'jpeg', quality: 80, maxWidth: WIDTH, maxHeight: HEIGHT });
+    const { frameTree } = await send('Page.getFrameTree');
+    mainFrame = frameTree.frame.id;
+    url.value = frameTree.frame.url;
+  };
+  ws.onmessage = ({ data }) => {
+    const msg = JSON.parse(data);
+    if (msg.id) { pending.get(msg.id)?.(msg.result ?? {}); pending.delete(msg.id); }
+    else events[msg.method]?.(msg.params);
+  };
+  ws.onclose = () => { pending.clear(); setTimeout(connect, 1000); };
+}
+connect();
+
+const modifiers = e => e.altKey | e.ctrlKey << 1 | e.metaKey << 2 | e.shiftKey << 3;
+const BUTTONS = ['left', 'middle', 'right'];
+function mouse(type, e, extra) {
+  const r = screen_.getBoundingClientRect();
+  send('Input.dispatchMouseEvent', {
+    type, modifiers: modifiers(e), buttons: e.buttons,
+    x: (e.clientX - r.left) * WIDTH / r.width, y: (e.clientY - r.top) * HEIGHT / r.height, ...extra,
+  });
+}
+screen_.onmousedown = e => {
+  e.preventDefault(); keys.focus();
+  mouse('mousePressed', e, { button: BUTTONS[e.button], clickCount: e.detail });
+};
+screen_.onmouseup = e => mouse('mouseReleased', e, { button: BUTTONS[e.button], clickCount: e.detail });
+let lastMove = 0;
+screen_.onmousemove = e => {
+  if (e.timeStamp - lastMove < 30) return;
+  lastMove = e.timeStamp;
+  mouse('mouseMoved', e, { button: e.buttons & 1 ? 'left' : 'none' });
+};
+screen_.oncontextmenu = e => e.preventDefault();
+screen_.addEventListener('wheel', e => {
+  e.preventDefault();
+  mouse('mouseWheel', e, { deltaX: e.deltaX, deltaY: e.deltaY });
+}, { passive: false });
+
+function key(type, e) {
+  // Leave IME input and pasting to the textarea.
+  if (e.isComposing || e.keyCode === 229 || ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'v')) return;
+  e.preventDefault();
+  const text = type === 'keyDown' && !e.ctrlKey && !e.metaKey
+    ? (e.key === 'Enter' ? '\r' : e.key.length === 1 ? e.key : undefined) : undefined;
+  send('Input.dispatchKeyEvent', {
+    type: type === 'keyDown' && !text ? 'rawKeyDown' : type, text, modifiers: modifiers(e),
+    key: e.key, code: e.code, windowsVirtualKeyCode: e.keyCode, autoRepeat: e.repeat,
+  });
+}
+keys.onkeydown = e => key('keyDown', e);
+keys.onkeyup = e => key('keyUp', e);
+keys.addEventListener('compositionend', e => { send('Input.insertText', { text: e.data }); keys.value = ''; });
+keys.onpaste = e => { e.preventDefault(); send('Input.insertText', { text: e.clipboardData.getData('text') }); };
+
+$('bar').onsubmit = e => {
+  e.preventDefault();
+  const u = url.value.trim();
+  send('Page.navigate', { url: /^[a-z][a-z0-9+.-]*:/i.test(u) ? u : 'https://' + u });
+  keys.focus();
+};
+async function history_(step) {
+  const { currentIndex, entries } = await send('Page.getNavigationHistory');
+  const entry = entries[currentIndex + step];
+  if (entry) send('Page.navigateToHistoryEntry', { entryId: entry.id });
+}
+$('back').onclick = () => history_(-1);
+$('forward').onclick = () => history_(1);
+$('reload').onclick = () => send('Page.reload');
+</script>
+</html>
