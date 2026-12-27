@@ -1,14 +1,9 @@
-name: Hello World
-
 on:
   push:
   workflow_dispatch:
 
-permissions: {}
-
 jobs:
   hello:
     runs-on: ubuntu-slim
-    timeout-minutes: 5
     steps:
       - run: echo "hello world"
