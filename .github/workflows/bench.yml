@@ -1,0 +1,27 @@
+on: push
+jobs:
+  b:
+    runs-on: ubuntu-slim
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        v: [base, noupdate, unsafeio, both, extract]
+        n: [1, 2, 3]
+    steps:
+      - env: {V: "${{ matrix.v }}"}
+        run: |
+          ls /var/lib/apt/lists | wc -l; nproc
+          t0=$(date +%s.%N); d="$RUNNER_TEMP/chrome.deb"
+          curl -fsSLo "$d" https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb
+          t1=$(date +%s.%N)
+          case $V in unsafeio|both) echo force-unsafe-io | sudo tee /etc/dpkg/dpkg.cfg.d/unsafe-io;; esac
+          i() { sudo apt-get install -y --no-install-recommends "$d"; }
+          case $V in
+            base|unsafeio) sudo apt-get update; i;;
+            noupdate|both) i || { echo FALLBACK; sudo apt-get update; i; };;
+            extract) dpkg-deb -x "$d" "$RUNNER_TEMP/x";;
+          esac
+          t2=$(date +%s.%N)
+          echo "RESULT $V dl=$(echo "$t1-$t0"|bc) inst=$(echo "$t2-$t1"|bc)"
+          [ $V = extract ] || google-chrome --version
