@@ -9,13 +9,14 @@ jobs:
       CHROME_URL: https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb
     steps:
       - run: echo "hello world"
-      # The key changes whenever Chrome or the runner image is updated.
+      # The key changes whenever Chrome or the runner image's packages are updated.
       - name: Get cache key
         id: key
         run: |
           etag=$(curl -fsSI "$CHROME_URL" | tr -d '\r"' | awk 'tolower($1) == "etag:" { print $2 }')
-          test -n "$etag" && test -n "$ImageVersion"
-          echo "key=chrome-$ImageOS-$ImageVersion-$etag" >> "$GITHUB_OUTPUT"
+          test -n "$etag"
+          image=$(sha256sum /var/lib/dpkg/status | cut -c1-16)
+          echo "key=chrome-$image-$etag" >> "$GITHUB_OUTPUT"
       - uses: actions/cache@v4
         id: cache
         with:
