@@ -17,7 +17,7 @@ jobs:
           test -n "$etag"
           image=$(sha256sum /var/lib/dpkg/status | cut -c1-16)
           echo "key=chrome-$image-$etag" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache@v4
+      - uses: actions/cache@v5
         id: cache
         with:
           path: ~/chrome.tar.zst
