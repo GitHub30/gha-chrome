@@ -36,9 +36,13 @@ jobs:
           EOF
           cd "$RUNNER_TEMP"
           setsid nohup bash tunnel.sh > tunnel.log 2>&1 &
+          # CJK (including Simplified Chinese and Korean) and emoji.
           mkdir -p ~/.fonts
-          setsid nohup curl -fsSLo ~/.fonts/NotoSansJP.ttf \
-            "https://raw.githubusercontent.com/google/fonts/main/ofl/notosansjp/NotoSansJP%5Bwght%5D.ttf" > font.log 2>&1 &
+          setsid nohup curl -fsSL --remote-name-all --output-dir ~/.fonts --parallel \
+            https://raw.githubusercontent.com/notofonts/noto-cjk/main/Sans/OTC/NotoSansCJK-Regular.ttc \
+            https://raw.githubusercontent.com/notofonts/noto-cjk/main/Sans/OTC/NotoSansCJK-Bold.ttc \
+            https://raw.githubusercontent.com/google/fonts/main/ofl/notocoloremoji/NotoColorEmoji-Regular.ttf > font.log 2>&1 &
+          echo $! > font.pid
       # The key changes whenever Chrome or the runner image's packages are updated.
       - name: Get cache key
         id: key
@@ -72,6 +76,9 @@ jobs:
           echo '{"URLBlocklist": ["file://*", "view-source:*", "169.254.169.254"]}' |
             sudo tee /etc/opt/chrome/policies/managed/tunnel.json > /dev/null
           cd "$RUNNER_TEMP"
+          # Chrome only sees fonts that are complete when it starts.
+          timeout 30 tail --pid="$(cat font.pid)" -f /dev/null || echo "::warning::Font download is slow"
+          if [ -s font.log ]; then echo "::warning::Font download failed: $(tail -1 font.log)"; fi
           setsid nohup google-chrome --headless --no-sandbox --no-first-run --remote-debugging-port=9222 \
             --user-data-dir="$RUNNER_TEMP/profile" "https://github.com/$GITHUB_REPOSITORY" > chrome.log 2>&1 &
           for _ in $(seq 150); do

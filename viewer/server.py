@@ -20,11 +20,11 @@ LOGIN = b"""<!DOCTYPE html><meta charset="utf-8"><title>Remote Chrome</title>
 <label>Password <input id="p" type="password" autofocus required></label> <button>Open</button></form>"""
 
 
-def page_target():
+def browser_path():
     with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(
-        f"http://127.0.0.1:{CDP_PORT}/json/list", timeout=5
+        f"http://127.0.0.1:{CDP_PORT}/json/version", timeout=5
     ) as res:
-        return next(t["id"] for t in json.load(res) if t["type"] == "page")
+        return urllib.parse.urlsplit(json.load(res)["webSocketDebuggerUrl"]).path
 
 
 def response(status, body=b""):
@@ -47,11 +47,11 @@ async def pipe(reader, writer):
 
 
 async def relay(headers, reader, writer):
-    target = await asyncio.to_thread(page_target)
+    path = await asyncio.to_thread(browser_path)
     chrome_reader, chrome_writer = await asyncio.open_connection("127.0.0.1", CDP_PORT)
     # Chrome rejects foreign Host and Origin headers, so only pass on the handshake.
     keep = [h for h in headers if h.lower().startswith(("upgrade:", "connection:", "sec-websocket-"))]
-    head = [f"GET /devtools/page/{target} HTTP/1.1", f"Host: 127.0.0.1:{CDP_PORT}", *keep]
+    head = [f"GET {path} HTTP/1.1", f"Host: 127.0.0.1:{CDP_PORT}", *keep]
     chrome_writer.write(("\r\n".join(head) + "\r\n\r\n").encode())
     await asyncio.gather(pipe(reader, chrome_writer), pipe(chrome_reader, writer))
 
@@ -78,7 +78,7 @@ async def handle(reader, writer):
         await writer.drain()
     except (ValueError, IndexError):
         writer.write(response("404 Not Found"))
-    except (OSError, StopIteration, RuntimeError, asyncio.TimeoutError, asyncio.IncompleteReadError):
+    except (OSError, asyncio.TimeoutError, asyncio.IncompleteReadError):
         pass
     finally:
         writer.close()
