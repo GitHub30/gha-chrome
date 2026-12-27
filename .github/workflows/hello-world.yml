@@ -1,0 +1,39 @@
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  hello:
+    runs-on: ubuntu-slim
+    env:
+      CHROME_URL: https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb
+    steps:
+      - run: echo "hello world"
+      # The key changes whenever Chrome or the runner image's packages are updated.
+      - name: Get cache key
+        id: key
+        run: |
+          etag=$(curl -fsSI "$CHROME_URL" | tr -d '\r"' | awk 'tolower($1) == "etag:" { print $2 }')
+          test -n "$etag"
+          image=$(sha256sum /var/lib/dpkg/status | cut -c1-16)
+          echo "key=chrome-$image-$etag" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v5
+        id: cache
+        with:
+          path: ~/chrome.tar.zst
+          key: ${{ steps.key.outputs.key }}
+      - name: Install Google Chrome
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          curl -fsSLo "$RUNNER_TEMP/chrome.deb" "$CHROME_URL"
+          sudo apt-get update
+          touch "$RUNNER_TEMP/before"
+          sudo apt-get install -y --no-install-recommends "$RUNNER_TEMP/chrome.deb"
+          # Archive everything the installation added or changed.
+          sudo find /etc /opt /usr /var/lib/dpkg -cnewer "$RUNNER_TEMP/before" -print0 |
+            sudo tar --zstd -cPf ~/chrome.tar.zst --no-recursion --null -T -
+      - name: Restore Google Chrome
+        if: steps.cache.outputs.cache-hit == 'true'
+        run: sudo tar --zstd -xPf ~/chrome.tar.zst
+      - run: google-chrome --version
+      - run: google-chrome --headless --no-sandbox --dump-dom 'data:text/html,<p>hello world</p>'

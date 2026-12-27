@@ -1,0 +1,92 @@
+# Opens Chrome on the runner in your browser through a Cloudflare Quick Tunnel.
+# Run it from the Actions tab, then open the URL shown in the "Open this URL" step.
+#
+# In a public repository anyone can read that URL. To require a password, add a
+# repository secret named VIEWER_PASSWORD. Without it, the URL alone grants access.
+name: Chrome Tunnel
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  tunnel:
+    runs-on: ubuntu-slim
+    timeout-minutes: 14
+    env:
+      CHROME_URL: https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      # Runs in the background while Chrome is being restored.
+      - name: Start viewer, tunnel and font download
+        env:
+          VIEWER_PASSWORD: ${{ secrets.VIEWER_PASSWORD }}
+        run: |
+          token=${VIEWER_PASSWORD:-$(openssl rand -hex 16)}
+          # With a password, the URL alone is not enough and the viewer asks for it.
+          if [ -z "$VIEWER_PASSWORD" ]; then echo "$token/" > "$RUNNER_TEMP/path"; else : > "$RUNNER_TEMP/path"; fi
+          VIEWER_TOKEN=$token setsid nohup python3 viewer/server.py > "$RUNNER_TEMP/viewer.log" 2>&1 &
+          cat > "$RUNNER_TEMP/tunnel.sh" <<'EOF'
+          curl -fsSLo cloudflared https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64
+          chmod +x cloudflared
+          exec ./cloudflared tunnel --no-autoupdate --protocol http2 --url http://127.0.0.1:6080
+          EOF
+          cd "$RUNNER_TEMP"
+          setsid nohup bash tunnel.sh > tunnel.log 2>&1 &
+          mkdir -p ~/.fonts
+          setsid nohup curl -fsSLo ~/.fonts/NotoSansJP.ttf \
+            "https://raw.githubusercontent.com/google/fonts/main/ofl/notosansjp/NotoSansJP%5Bwght%5D.ttf" > font.log 2>&1 &
+      # The key changes whenever Chrome or the runner image's packages are updated.
+      - name: Get cache key
+        id: key
+        run: |
+          etag=$(curl -fsSI "$CHROME_URL" | tr -d '\r"' | awk 'tolower($1) == "etag:" { print $2 }')
+          test -n "$etag"
+          image=$(sha256sum /var/lib/dpkg/status | cut -c1-16)
+          echo "key=chrome-$image-$etag" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v5
+        id: cache
+        with:
+          path: ~/chrome.tar.zst
+          key: ${{ steps.key.outputs.key }}
+      - name: Install Google Chrome
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          curl -fsSLo "$RUNNER_TEMP/chrome.deb" "$CHROME_URL"
+          sudo apt-get update
+          touch "$RUNNER_TEMP/before"
+          sudo apt-get install -y --no-install-recommends "$RUNNER_TEMP/chrome.deb"
+          # Archive everything the installation added or changed.
+          sudo find /etc /opt /usr /var/lib/dpkg -cnewer "$RUNNER_TEMP/before" -print0 |
+            sudo tar --zstd -cPf ~/chrome.tar.zst --no-recursion --null -T -
+      - name: Restore Google Chrome
+        if: steps.cache.outputs.cache-hit == 'true'
+        run: sudo tar --zstd -xPf ~/chrome.tar.zst
+      - name: Start Chrome
+        run: |
+          # The viewer controls Chrome completely, so keep it away from the runner's files.
+          sudo mkdir -p /etc/opt/chrome/policies/managed
+          echo '{"URLBlocklist": ["file://*", "view-source:*", "169.254.169.254"]}' |
+            sudo tee /etc/opt/chrome/policies/managed/tunnel.json > /dev/null
+          cd "$RUNNER_TEMP"
+          setsid nohup google-chrome --headless --no-sandbox --no-first-run --remote-debugging-port=9222 \
+            --user-data-dir="$RUNNER_TEMP/profile" "https://github.com/$GITHUB_REPOSITORY" > chrome.log 2>&1 &
+          for _ in $(seq 150); do
+            url=$(grep -oE 'https://[a-z0-9-]+\.trycloudflare\.com' tunnel.log | grep -v '//api\.' | head -1) || true
+            if [ -n "$url" ] && grep -q 'Registered tunnel connection' tunnel.log &&
+              curl -fs -o /dev/null http://127.0.0.1:9222/json/version; then ready=1; break; fi
+            sleep 0.2
+          done
+          if [ -z "$ready" ]; then echo "Chrome or tunnel did not start"; tail -5 chrome.log; grep -E 'ERR|failed' tunnel.log; exit 1; fi
+          echo "$url/$(cat path)" > url
+      - name: Open this URL
+        run: |
+          url=$(cat "$RUNNER_TEMP/url")
+          echo "$url"
+          echo "::notice title=Chrome::$url"
+          echo "[$url]($url)" >> "$GITHUB_STEP_SUMMARY"
+      - name: Keep tunnel open for 10 minutes (cancel the run to close it)
+        run: sleep 600
