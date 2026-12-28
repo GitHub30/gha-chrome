@@ -13,6 +13,7 @@
   .tab .close { padding: 6px 8px }
   form { display: flex; gap: 6px; padding: 6px }
   #url { flex: 1; min-width: 0 }
+  #route { align-self: center; white-space: nowrap; color: #9aa0a6 }
   #view { flex: 1; min-height: 0; position: relative; display: flex; justify-content: center; align-items: flex-start }
   #screen { max-width: 100%; max-height: 100%; user-select: none }
   #message { position: absolute; top: 40%; font-size: 16px; background: #202124; padding: 8px 16px; border-radius: 8px }
@@ -25,6 +26,7 @@
   <button type="button" id="forward" aria-label="進む">→</button>
   <button type="button" id="reload" aria-label="再読み込み">⟳</button>
   <input id="url" aria-label="URL" autocomplete="off" spellcheck="false">
+  <span id="route" role="status"></span>
   <select id="size" aria-label="画面サイズ">
     <option value="">ウィンドウに合わせる</option>
     <option>1920x1080</option>
@@ -40,7 +42,7 @@ const tabs = new Map(); // targetId -> { info, element, session }
 const MAX_WIDTH = 1920, MAX_HEIGHT = 1080;
 const BASE = location.href.replace(/^http/, 'ws').replace(/[?#].*/, '');
 const context = canvas.getContext('2d', { alpha: false, desynchronized: true });
-let ws, video, videoTimer, nextId = 0, active, width, height;
+let ws, video, videoTimer, directRetryAt = 0, nextId = 0, active, width, height;
 
 function call(method, params = {}, sessionId) {
   if (ws.readyState !== WebSocket.OPEN) return Promise.resolve({});
@@ -50,6 +52,10 @@ function call(method, params = {}, sessionId) {
 }
 // Sends a command to the page in the active tab.
 function send(method, params) {
+  if (method.startsWith('Input.') && video?.direct()) {
+    video.input.send(JSON.stringify({ method, params, target: active }));
+    return Promise.resolve({});
+  }
   const session = tabs.get(active)?.session;
   return session ? call(method, params, session) : Promise.resolve({});
 }
@@ -154,41 +160,143 @@ function resize() {
   if (changed || !video) connectVideo();
 }
 
-// The screen arrives as AV1 frames, the first of which is a key frame.
+// The screen arrives as numbered AV1 frames, the first of which is a key frame. They start on
+// the WebSocket and move to a direct WebRTC connection once there is one.
 function connectVideo() {
   clearTimeout(videoTimer);
   video?.close();
-  const socket = video = new WebSocket(`${BASE}video?width=${width}&height=${height}`);
-  socket.binaryType = 'arraybuffer';
-  let first = true, count = 0;
-  const decoder = new VideoDecoder({
-    output(frame) {
-      if (socket === video) {
-        if (canvas.width !== frame.displayWidth || canvas.height !== frame.displayHeight) {
-          canvas.width = frame.displayWidth;
-          canvas.height = frame.displayHeight;
-        }
-        context.drawImage(frame, 0, 0);
-        $('message').textContent = '';
-      }
-      frame.close();
-      // Tells the server that it may send another frame.
-      if (socket.readyState === WebSocket.OPEN) socket.send(new Uint8Array(1));
-    },
-    error(e) { console.error(e); socket.close(); },
-  });
-  decoder.configure({ codec: 'av01.0.08M.08', optimizeForLatency: true });
-  socket.onmessage = ({ data }) => {
-    if (decoder.state !== 'configured') return;
-    decoder.decode(new EncodedVideoChunk({ type: first ? 'key' : 'delta', timestamp: count++, data }));
-    first = false;
-  };
-  socket.onclose = ({ code }) => {
-    if (decoder.state !== 'closed') decoder.close();
-    if (socket !== video) return;
+  const link = video = new VideoLink();
+  link.closed.then(code => {
+    if (link !== video) return;
     if (code === 4001) $('message').textContent = '別の画面で開かれました。再読み込みするとこちらに戻ります。';
     else videoTimer = setTimeout(connectVideo, 1000);
-  };
+  });
+}
+
+class VideoLink {
+  constructor() {
+    $('route').textContent = 'トンネル経由';
+    this.expected = 0; // Number of the next frame to decode.
+    this.frames = new Map(); // Frames that overtook others while the route changed.
+    this.attempts = 0;
+    this.parts = new Map(); // Pieces of unfinished frames, by frame number.
+    this.decoder = new VideoDecoder({
+      output: frame => this.show(frame),
+      error: e => { console.error(e); this.close(); },
+    });
+    this.decoder.configure({ codec: 'av01.0.08M.08', optimizeForLatency: true });
+    this.socket = new WebSocket(`${BASE}video?width=${width}&height=${height}`);
+    this.socket.binaryType = 'arraybuffer';
+    this.socket.onopen = () => this.tryDirectly(Math.max(0, directRetryAt - Date.now()));
+    this.socket.onmessage = ({ data }) => {
+      if (typeof data !== 'string') return this.receive(data);
+      const { answer } = JSON.parse(data);
+      if (!answer) return this.stayOnTunnel('server has no WebRTC');
+      this.peer?.setRemoteDescription({ type: 'answer', sdp: answer }).catch(e => this.stayOnTunnel(e.message));
+    };
+    this.closed = new Promise(resolve => { this.socket.onclose = ({ code }) => { this.close(); resolve(code); }; });
+  }
+
+  direct() { return this.input?.readyState === 'open' && this.moved; }
+
+  tryDirectly(delay) {
+    if (!window.RTCPeerConnection || this.attempts++ >= 4) return;
+    this.retryTimer = setTimeout(() => this.connectDirectly().catch(e => this.stayOnTunnel(e.message)), delay);
+  }
+
+  async connectDirectly() {
+    const peer = this.peer = new RTCPeerConnection({ iceServers: [{ urls: ['stun:stun.cloudflare.com:3478', 'stun:stun.l.google.com:19302'] }] });
+    const frames = peer.createDataChannel('video');
+    frames.binaryType = 'arraybuffer';
+    frames.onmessage = ({ data }) => this.receive(data);
+    this.input = peer.createDataChannel('input');
+    this.input.onopen = () => { this.moved = true; $('route').textContent = '直接接続'; };
+    let lost;
+    peer.onconnectionstatechange = () => {
+      clearTimeout(lost);
+      if (this.peer !== peer) return;
+      const state = peer.connectionState;
+      if (state === 'failed') this.lose();
+      if (state === 'disconnected') lost = setTimeout(() => this.lose(), 2000);
+    };
+    setTimeout(() => { if (this.peer === peer) this.stayOnTunnel('timed out'); }, 15000);
+    await peer.setLocalDescription();
+    await new Promise(resolve => {
+      peer.onicegatheringstatechange = () => { if (peer.iceGatheringState === 'complete') resolve(); };
+      setTimeout(resolve, 2000);
+    });
+    if (this.peer !== peer || this.socket.readyState !== WebSocket.OPEN) return;
+    // The server cannot resolve the .local names that stand for private addresses.
+    const sdp = peer.localDescription.sdp.split('\r\n').filter(line => !line.includes('.local ')).join('\r\n');
+    this.socket.send(JSON.stringify({ offer: sdp }));
+  }
+
+  stayOnTunnel(reason) {
+    if (this.moved || !this.peer) return;
+    console.info('No direct connection:', reason);
+    this.peer.close();
+    this.peer = undefined;
+    // The server may still be installing its part, or a packet was lost.
+    this.tryDirectly(5000 * this.attempts);
+  }
+
+  // Frames in flight are gone, so start again on the tunnel.
+  lose() {
+    if (this !== video) return;
+    if (!this.moved) return this.stayOnTunnel('failed');
+    directRetryAt = Date.now() + 30000;
+    connectVideo();
+  }
+
+  receive(data) {
+    const head = new DataView(data), number = head.getUint32(0), last = head.getUint8(4);
+    const parts = this.parts.get(number) ?? [];
+    parts.push(new Uint8Array(data, 5));
+    if (!last) return void this.parts.set(number, parts);
+    this.parts.delete(number);
+    this.frames.set(number, parts.length === 1 ? parts[0] : new Blob(parts));
+    this.decode();
+  }
+
+  async decode() {
+    if (this.decoding) return;
+    this.decoding = true;
+    while (this.frames.has(this.expected) && this.decoder.state === 'configured') {
+      let data = this.frames.get(this.expected);
+      this.frames.delete(this.expected);
+      if (data instanceof Blob) data = await data.arrayBuffer();
+      if (this.decoder.state !== 'configured') break;
+      this.decoder.decode(new EncodedVideoChunk({ type: this.expected ? 'delta' : 'key', timestamp: this.expected, data }));
+      this.expected++;
+    }
+    this.decoding = false;
+  }
+
+  show(frame) {
+    if (this === video) {
+      if (canvas.width !== frame.displayWidth || canvas.height !== frame.displayHeight) {
+        canvas.width = frame.displayWidth;
+        canvas.height = frame.displayHeight;
+      }
+      context.drawImage(frame, 0, 0);
+      $('message').textContent = '';
+    }
+    frame.close();
+    // Tells the server that it may send another frame.
+    this.send(new Uint8Array(1));
+  }
+
+  send(data) {
+    if (this.direct()) this.input.send(data);
+    else if (this.socket.readyState === WebSocket.OPEN) this.socket.send(data);
+  }
+
+  close() {
+    clearTimeout(this.retryTimer);
+    this.peer?.close();
+    this.socket.close();
+    if (this.decoder.state !== 'closed') this.decoder.close();
+  }
 }
 let resizeTimer;
 new ResizeObserver(() => { clearTimeout(resizeTimer); resizeTimer = setTimeout(resize, 200); }).observe(view);
@@ -196,7 +304,7 @@ $('size').onchange = () => { resize(); keys.focus(); };
 
 // Chrome does not announce every title change.
 setInterval(async () => {
-  if (!active || document.hidden) return;
+  if (!active) return;
   const { targetInfo } = await call('Target.getTargetInfo', { targetId: active });
   if (targetInfo) events['Target.targetInfoChanged']({ targetInfo });
 }, 1000);
@@ -229,8 +337,7 @@ function position(e) {
   return { x: Math.round((e.clientX - r.left) * width / r.width), y: Math.round((e.clientY - r.top) * height / r.height) };
 }
 function mouse(type, e) {
-  if (video?.readyState !== WebSocket.OPEN) return;
-  video.send(JSON.stringify({ type, ...position(e), button: e.button, modifiers: modifiers(e) }));
+  video?.send(JSON.stringify({ type, ...position(e), button: e.button, modifiers: modifiers(e) }));
 }
 canvas.onpointerdown = e => {
   if (e.button > 2) return;
