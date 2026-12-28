@@ -73,7 +73,7 @@ jobs:
         run: |
           # The viewer controls Chrome completely, so keep it away from the runner's files.
           sudo mkdir -p /etc/opt/chrome/policies/managed
-          echo '{"URLBlocklist": ["file://*", "view-source:*", "169.254.169.254"]}' |
+          echo '{"URLBlocklist": ["file://*", "view-source:*", "169.254.169.254"], "BrowserSignin": 0, "DefaultBrowserSettingEnabled": false}' |
             sudo tee /etc/opt/chrome/policies/managed/tunnel.json > /dev/null
           cd "$RUNNER_TEMP"
           # Chrome only sees fonts that are complete when it starts.
@@ -81,9 +81,16 @@ jobs:
           if grep -q Failed font.log; then echo "::warning::$(grep Failed font.log | tr '\n' ' ')"; fi
           setsid nohup Xvfb "$DISPLAY" -screen 0 1920x2160x24 > xvfb.log 2>&1 &
           for _ in $(seq 50); do [ -S "/tmp/.X11-unix/X${DISPLAY#:}" ] && break; sleep 0.1; done
-          setsid nohup google-chrome --kiosk --window-position=0,0 --window-size=1920,2160 \
-            --no-first-run --no-default-browser-check --password-store=basic --remote-debugging-port=9222 \
-            --user-data-dir="$RUNNER_TEMP/profile" "https://github.com/$GITHUB_REPOSITORY" > chrome.log 2>&1 &
+          # Closing the last tab quits Chrome, so start it again.
+          cat > chrome.sh <<'EOF'
+          while :; do
+            LANGUAGE=ja google-chrome --window-position=0,0 --window-size=1920,1080 --no-first-run \
+              --no-default-browser-check --hide-crash-restore-bubble --password-store=basic --remote-debugging-port=9222 \
+              --user-data-dir="$RUNNER_TEMP/profile" "https://github.com/$GITHUB_REPOSITORY"
+            sleep 1
+          done
+          EOF
+          setsid nohup bash chrome.sh > chrome.log 2>&1 &
           for _ in $(seq 150); do
             url=$(grep -oE 'https://[a-z0-9-]+\.trycloudflare\.com' tunnel.log | grep -v '//api\.' | head -1) || true
             if [ -n "$url" ] && [ -x ffmpeg ] && grep -q 'Registered tunnel connection' tunnel.log &&
