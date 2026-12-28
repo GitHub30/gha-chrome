@@ -14,11 +14,21 @@ permissions: {}
 jobs:
   tunnel:
     runs-on: ubuntu-latest
-    timeout-minutes: 17
+    timeout-minutes: 23
     env:
       DISPLAY: ":99"
       XDG_RUNTIME_DIR: /run/user/1001
     steps:
+      - name: Start tunnel
+        background: true
+        run: |
+          # Comes before everything else, as Cloudflare needs the most time. viewer/tunnel.sh waits for it.
+          cd "$RUNNER_TEMP"
+          curl -fsSL --max-time 20 --retry 3 --retry-all-errors -o cloudflared \
+            https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64
+          chmod +x cloudflared
+          setsid nohup ./cloudflared tunnel --no-autoupdate --url http://127.0.0.1:6080 > tunnel.log 2>&1 &
+          echo $! > cloudflared.pid
       - name: Get the scripts, which is faster than with actions/checkout
         run: |
           git init -q
@@ -27,7 +37,7 @@ jobs:
             sleep 1
           done
           git checkout -q FETCH_HEAD
-      - name: Start viewer and tunnel
+      - name: Start viewer and wait for the tunnel
         id: tunnel
         background: true
         env:
@@ -77,7 +87,7 @@ jobs:
           echo "Chrome did not start"
           tail -5 xvfb.log chrome.log
           exit 1
-      - name: Wait for the tunnel
+      - name: Wait for the tunnel's URL
         wait: tunnel
       - name: Open this URL
         run: |
@@ -85,6 +95,8 @@ jobs:
           echo "$url"
           echo "::notice title=Chrome::$url"
           echo "[$url]($url)" >> "$GITHUB_STEP_SUMMARY"
+      - name: Check until the URL can be opened
+        run: bash viewer/check.sh
       - name: Wait for Chrome, the page shows it as soon as it runs
         wait: [chrome, ffmpeg]
       - name: Keep tunnel open for 10 minutes (cancel the run to close it)
