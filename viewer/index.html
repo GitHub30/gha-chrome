@@ -28,6 +28,12 @@
   .mouse #bar { position: fixed; left: 80px; bottom: 10px; z-index: 2; border-radius: 18px; padding: 5px 10px; background: #202124e6;
     box-shadow: 0 2px 8px #0008; visibility: hidden }
   .mouse #bar.open { visibility: visible }
+  /* Shows where that edge is. Clicks go through to what is below. */
+  #mark { display: none }
+  .mouse #mark { display: flex; align-items: center; justify-content: center; position: fixed; left: 0; top: 50%; transform: translateY(-50%);
+    width: 12px; height: 56px; border: 1px solid #fff9; border-left: 0; border-radius: 0 8px 8px 0; background: #202124cc; font-size: 16px;
+    pointer-events: none }
+  .mouse #bar.open ~ #mark { visibility: hidden }
   /* With touch, it is always there. In full screen, it only covers the picture while it is open. */
   #handle { display: none }
   :fullscreen #view { align-items: center }
@@ -52,6 +58,7 @@
   <button type="button" id="fullscreen" aria-label="全画面" hidden>⛶<span class="label"> 全画面</span></button>
 </div>
 <button type="button" id="handle" aria-label="操作バーを開閉">▲</button>
+<div id="mark" aria-hidden="true">›</div>
 <div id="toast" role="status"></div>
 <script>
 const $ = id => document.getElementById(id);
@@ -547,10 +554,14 @@ function peek(time = 4000) {
     else openBar(false);
   }, time);
 }
+function atEdge(e) {
+  const mark = $('mark').getBoundingClientRect();
+  return e.clientX <= 2 || (e.clientX < mark.right && e.clientY >= mark.top && e.clientY <= mark.bottom);
+}
 // Moving fast, the mouse may leave the page without having been at the edge.
 for (const type of ['pointermove', 'pointerout']) {
   addEventListener(type, e => {
-    if (e.pointerType === 'mouse' && !e.buttons && e.clientX <= 2 && (type === 'pointermove' || !e.relatedTarget)) peek(1200);
+    if (e.pointerType === 'mouse' && !e.buttons && atEdge(e) && (type === 'pointermove' || !e.relatedTarget)) peek(1200);
   }, true);
 }
 // Keep the focus, and with it the on-screen keyboard.
