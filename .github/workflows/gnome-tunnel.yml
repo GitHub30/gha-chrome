@@ -19,6 +19,16 @@ jobs:
       GNOME: "1"
       DBUS_SESSION_BUS_ADDRESS: unix:path=/run/user/1001/bus
     steps:
+      - name: Start tunnel
+        background: true
+        run: |
+          # Comes before everything else, as Cloudflare needs the most time. viewer/tunnel.sh waits for it.
+          cd "$RUNNER_TEMP"
+          curl -fsSL --max-time 20 --retry 3 --retry-all-errors -o cloudflared \
+            https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64
+          chmod +x cloudflared
+          setsid nohup ./cloudflared tunnel --no-autoupdate --url http://127.0.0.1:6080 > tunnel.log 2>&1 &
+          echo $! > cloudflared.pid
       - name: Get the scripts, which is faster than with actions/checkout
         run: |
           git init -q
@@ -27,7 +37,7 @@ jobs:
             sleep 1
           done
           git checkout -q FETCH_HEAD
-      - name: Start viewer and tunnel
+      - name: Start viewer and wait for the tunnel
         id: tunnel
         background: true
         env:
@@ -50,7 +60,7 @@ jobs:
           bash viewer/install.sh gnome
           wait $!
           bash viewer/gnome.sh
-      - name: Wait for the tunnel
+      - name: Wait for the tunnel's URL
         wait: tunnel
       - name: Open this URL
         run: |
