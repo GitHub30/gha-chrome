@@ -1,4 +1,4 @@
-"""Serve the viewer page, relay DevTools commands to Chrome and stream the screen as AV1.
+"""Serve the viewer page, stream the screen as AV1 and pass input on to Chrome.
 
 Usage: DISPLAY=:99 VIEWER_TOKEN=<secret> FFMPEG=<path> python3 server.py
 Everything but the password form at / is under /<secret>/. Needs the standard library and
@@ -11,6 +11,7 @@ import hashlib
 import hmac
 import itertools
 import json
+import math
 import os
 import pathlib
 import struct
@@ -18,12 +19,14 @@ import sys
 import urllib.parse
 import urllib.request
 
+import x11
+
 PORT = int(os.environ.get("VIEWER_PORT", "6080"))
 CDP_PORT = int(os.environ.get("CDP_PORT", "9222"))
 TOKEN = os.environ["VIEWER_TOKEN"]
 DISPLAY = os.environ["DISPLAY"]
 FFMPEG = os.environ.get("FFMPEG", "ffmpeg")
-MAX_WIDTH, MAX_HEIGHT, FPS = 1920, 2160, 30  # Tall enough for phones.
+MIN_WIDTH, MAX_WIDTH, MAX_HEIGHT, FPS = 500, 1920, 2160, 30  # Chrome's narrowest window. Tall enough for phones.
 # Frames sent but not yet shown. Keeps a slow connection from building up delay.
 MAX_UNSHOWN = 20
 RTC_PACKAGES = os.environ.get("RTC_PACKAGES", "")
@@ -48,74 +51,6 @@ def response(status, body=b""):
         f"Content-Length: {len(body)}\r\nCache-Control: no-store\r\n"
         "Referrer-Policy: no-referrer\r\nConnection: close\r\n\r\n"
     ).encode() + body
-
-
-async def pipe(reader, writer):
-    try:
-        while data := await reader.read(65536):
-            writer.write(data)
-            await writer.drain()
-    except ConnectionError:
-        pass
-    finally:
-        writer.close()
-
-
-async def relay(headers, reader, writer):
-    path = await asyncio.to_thread(browser_path)
-    chrome_reader, chrome_writer = await asyncio.open_connection("127.0.0.1", CDP_PORT)
-    # Chrome rejects foreign Host and Origin headers, so only pass on the handshake.
-    keep = [h for h in headers if h.lower().startswith(("upgrade:", "connection:", "sec-websocket-"))]
-    head = [f"GET {path} HTTP/1.1", f"Host: 127.0.0.1:{CDP_PORT}", *keep]
-    chrome_writer.write(("\r\n".join(head) + "\r\n\r\n").encode())
-    await asyncio.gather(pipe(reader, chrome_writer), pipe(chrome_reader, writer))
-
-
-class Mouse:
-    """Moves the X pointer with the XTEST extension.
-
-    Unlike DevTools input, this also reaches Chrome's own menus such as <select> lists.
-    """
-
-    MOTION, KEY_PRESS, KEY_RELEASE, PRESS, RELEASE = 6, 2, 3, 4, 5
-    # DevTools modifier bit -> X keycode of Alt, Control and Shift.
-    MODIFIERS = {1: 64, 2: 37, 8: 50}
-
-    async def connect(self):
-        number = DISPLAY.split(":")[1].split(".")[0]
-        reader, self.writer = await asyncio.open_unix_connection(f"/tmp/.X11-unix/X{number}")
-        self.writer.write(struct.pack("<BxHHHHxx", ord("l"), 11, 0, 0, 0))
-        status, _, _, _, length = struct.unpack("<BBHHH", await reader.readexactly(8))
-        await reader.readexactly(length * 4)
-        if status != 1:
-            raise OSError("X server refused the connection")
-        name = b"XTEST"
-        self.writer.write(struct.pack("<BxHHxx", 98, 2 + (len(name) + 3) // 4, len(name)) + name.ljust(8, b"\0"))
-        self.opcode = (await reader.readexactly(32))[9]
-        self.drain = asyncio.create_task(reader.read())
-
-    def fake(self, kind, detail=0, x=0, y=0):
-        self.writer.write(struct.pack("<BBHBBxxIIxxxxxxxxhhxxxxxxxx", self.opcode, 2, 9, kind, detail, 0, 0, x, y))
-
-    def handle(self, event, width, height):
-        x = max(0, min(width - 1, int(event["x"])))
-        y = max(0, min(height - 1, int(event["y"])))
-        self.fake(self.MOTION, x=x, y=y)
-        if event["type"] == "move":
-            return
-        button = {0: 1, 1: 2, 2: 3}[event["button"]]
-        held = [code for bit, code in self.MODIFIERS.items() if event.get("modifiers", 0) & bit]
-        for code in held:
-            self.fake(self.KEY_PRESS, code)
-        self.fake(self.PRESS if event["type"] == "down" else self.RELEASE, button)
-        for code in held:
-            self.fake(self.KEY_RELEASE, code)
-
-    def close(self):
-        for button in (1, 2, 3):
-            self.fake(self.RELEASE, button)
-        self.drain.cancel()
-        self.writer.close()
 
 
 def ws_frame(opcode, payload, masked=False):
@@ -143,55 +78,212 @@ async def ws_read(reader, limit=1 << 20):
     return first & 15, bytes(b ^ mask[i % 4] for i, b in enumerate(data)) if mask else data
 
 
-class PageInput:
-    """Forwards key and wheel events that arrived over the direct connection to Chrome."""
+# Finds out where the page is in the window, and whether keys go to a text field.
+PROBE = """(() => {
+  if (document.visibilityState !== 'visible') return null;
+  let e = document.activeElement;
+  for (let inner; inner = e?.shadowRoot?.activeElement ?? e?.contentDocument?.activeElement;) e = inner;
+  return {
+    top: outerHeight - innerHeight * devicePixelRatio / SCALE, focused: document.hasFocus(),
+    editable: !!e && (e.isContentEditable || e.tagName === 'TEXTAREA' || e.tagName === 'IFRAME' ||
+      e.tagName === 'INPUT' && !/^(button|checkbox|color|file|image|radio|range|reset|submit)$/.test(e.type)),
+  };
+})()"""
 
-    async def connect(self):
+
+class Browser:
+    """DevTools connection to Chrome: keeps its windows as big as the video and scrolls smoothly."""
+
+    def __init__(self):
+        self.width, self.height, self.scale = MAX_WIDTH, MAX_HEIGHT, 1
+        self.writer, self.pages, self.replies, self.ids = None, {}, {}, itertools.count(1)
+        self.windows, self.on_windows = {}, lambda: None  # Target -> window
+
+    async def run(self):
+        while True:  # Closing the last tab quits Chrome, which is then started again.
+            try:
+                await self.session()
+            except (OSError, ValueError, asyncio.IncompleteReadError):
+                pass
+            self.writer = None
+            self.pages.clear()
+            self.windows.clear()
+            self.on_windows()
+            for reply in self.replies.values():
+                reply.cancel()
+            self.replies.clear()
+            await asyncio.sleep(0.3)
+
+    async def session(self):
         path = await asyncio.to_thread(browser_path)
-        self.reader, self.writer = await asyncio.open_connection("127.0.0.1", CDP_PORT)
+        reader, writer = await asyncio.open_connection("127.0.0.1", CDP_PORT)
         key = base64.b64encode(os.urandom(16)).decode()
-        self.writer.write(
+        writer.write(
             f"GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{CDP_PORT}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
             f"Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: {key}\r\n\r\n".encode()
         )
-        await self.reader.readuntil(b"\r\n\r\n")
-        self.ids, self.sessions, self.replies, self.queue = itertools.count(1), {}, {}, asyncio.Queue()
-        self.tasks = [asyncio.create_task(self.read()), asyncio.create_task(self.work())]
+        await reader.readuntil(b"\r\n\r\n")
+        self.writer = writer
+        self.send("Target.setDiscoverTargets", {"discover": True})
+        try:
+            while True:
+                opcode, data = await ws_read(reader, 1 << 24)
+                if opcode == 8:
+                    return
+                if opcode == 1:
+                    self.receive(json.loads(data))
+        finally:
+            writer.close()
+
+    def receive(self, message):
+        params = message.get("params", {})
+        if reply := self.replies.pop(message.get("id"), None):
+            if not reply.done():
+                reply.set_result(message.get("result", {}))
+        elif message.get("method") == "Target.targetCreated" and params["targetInfo"]["type"] == "page":
+            background(self.add(params["targetInfo"]["targetId"]))
+        elif message.get("method") == "Target.targetDestroyed":
+            self.pages.pop(params["targetId"], None)
+            self.windows.pop(params["targetId"], None)
+            self.on_windows()
 
     def send(self, method, params, session=None):
+        if not self.writer:
+            return None
         message = {"id": next(self.ids), "method": method, "params": params}
         if session:
             message["sessionId"] = session
         self.writer.write(ws_frame(1, json.dumps(message).encode(), masked=True))
         return message["id"]
 
-    async def read(self):
-        while True:
-            opcode, data = await ws_read(self.reader)
-            if opcode == 1:
-                message = json.loads(data)
-                if reply := self.replies.pop(message.get("id"), None):
-                    reply.set_result(message.get("result", {}))
+    async def call(self, method, params, session=None):
+        number = self.send(method, params, session)
+        if number is None:
+            return {}
+        reply = self.replies[number] = asyncio.get_running_loop().create_future()
+        try:
+            return await asyncio.wait_for(reply, 1)  # A page may hang or show a dialog.
+        except (asyncio.TimeoutError, asyncio.CancelledError):
+            if not reply.cancelled():
+                raise
+            return {}
+        finally:
+            self.replies.pop(number, None)
 
-    async def work(self):
+    async def add(self, target):
+        self.pages[target] = (await self.call("Target.attachToTarget", {"targetId": target, "flatten": True})).get("sessionId")
+        await self.fit(target)
+
+    async def fit(self, target):
+        # Sizes count in scaled pixels, so wait until Chrome has noticed a change of the scale.
+        for _ in range(20):
+            reply = await self.call("Runtime.evaluate", {"expression": "screen.width"}, self.pages.get(target))
+            if abs(reply.get("result", {}).get("value", 0) - MAX_WIDTH / self.scale) < 2:
+                break
+            await asyncio.sleep(0.05)
+        window = await self.call("Browser.getWindowForTarget", {"targetId": target})
+        if "windowId" in window and target in self.pages:
+            self.windows[target] = window["windowId"]
+            self.on_windows()
+            size = {"left": 0, "top": 0, "width": math.ceil(self.width / self.scale), "height": math.ceil(self.height / self.scale)}
+            await self.call("Browser.setWindowBounds", {"windowId": window["windowId"], "bounds": size})
+
+    async def resize(self, width, height, scale):
+        self.width, self.height, self.scale = width, height, scale
+        await asyncio.gather(*(self.fit(target) for target in list(self.pages)))
+
+    async def probe(self):
+        """Describes the page in front."""
+        sessions = [session for session in self.pages.values() if session]
+        expression = {"expression": PROBE.replace("SCALE", str(self.scale)), "returnByValue": True}
+        replies = await asyncio.gather(*(self.call("Runtime.evaluate", expression, session) for session in sessions))
+        found = [
+            {**value, "session": session}
+            for session, reply in zip(sessions, replies)
+            if (value := reply.get("result", {}).get("value"))
+        ]
+        # Several windows can be visible at once.
+        return max(found, key=lambda page: page["focused"], default=None)
+
+
+class Input:
+    """Carries out what the viewer sends, one after the other."""
+
+    def __init__(self, display, browser, answer):
+        self.display, self.browser, self.answer = display, browser, answer
+        self.queue, self.page, self.last_wheel, self.notches = asyncio.Queue(), None, 0, [0, 0]
+
+    async def run(self):
         while True:
             event = await self.queue.get()
-            target = event["target"]
-            if target not in self.sessions:
-                reply = asyncio.get_running_loop().create_future()
-                self.replies[self.send("Target.attachToTarget", {"targetId": target, "flatten": True})] = reply
-                self.sessions[target] = (await reply).get("sessionId")
-            if self.sessions[target]:
-                self.send(event["method"], event["params"], self.sessions[target])
+            try:
+                await getattr(self, "on_" + event["type"])(event)
+            except (KeyError, TypeError, ValueError, AttributeError, asyncio.TimeoutError) as error:
+                print("Input:", repr(error), file=sys.stderr, flush=True)
 
-    def handle(self, event):
-        if event["method"].startswith("Input."):
-            self.queue.put_nowait(event)
+    def move(self, event):
+        x = max(0, min(self.browser.width - 1, int(event["x"])))
+        y = max(0, min(self.browser.height - 1, int(event["y"])))
+        self.display.move(x, y)
+        return x, y
 
-    def close(self):
-        for task in self.tasks:
-            task.cancel()
-        self.writer.close()
+    async def on_move(self, event):
+        self.move(event)
+
+    async def on_down(self, event):
+        self.move(event)
+        self.display.button(int(event["button"]) + 1, True)
+
+    async def on_up(self, event):
+        self.move(event)
+        self.display.button(int(event["button"]) + 1, False)
+
+    async def on_wheel(self, event):
+        x, y = self.move(event)
+        now = asyncio.get_running_loop().time()
+        if now - self.last_wheel > 0.3:
+            self.page = await self.browser.probe()
+            self.notches = [0, 0]
+        self.last_wheel = now
+        delta, scale = [float(event["dx"]), float(event["dy"])], self.browser.scale
+        if self.page and self.page["focused"] and y / scale >= self.page["top"]:
+            position = {"x": x / scale, "y": y / scale - self.page["top"]}
+            self.browser.send(
+                "Input.dispatchMouseEvent", {"type": "mouseWheel", **position, "deltaX": delta[0], "deltaY": delta[1]}, self.page["session"]
+            )
+            return
+        # Chrome's own menus and lists only know the notches of a mouse wheel.
+        for axis, (back, forward) in enumerate([(6, 7), (4, 5)]):
+            self.notches[axis] += delta[axis] / 53
+            while abs(self.notches[axis]) >= 1:
+                step = 1 if self.notches[axis] > 0 else -1
+                self.notches[axis] -= step
+                self.display.button(forward if step > 0 else back, True)
+                self.display.button(forward if step > 0 else back, False)
+
+    async def on_key(self, event):
+        await self.display.key(event["key"], bool(event["down"]))
+
+    async def on_text(self, event):
+        await self.display.type(event["text"])
+
+    async def on_paste(self, event):
+        await self.display.paste(event["text"])
+
+    async def on_release(self, event):
+        self.display.release()
+
+    async def on_close_window(self, event):
+        """Closes the newest window. It covers the others, and pop-up windows have no close button."""
+        windows = self.browser.windows
+        if len(set(windows.values())) > 1:
+            for target in [target for target, window in windows.items() if window == max(windows.values())]:
+                self.browser.send("Target.closeTarget", {"targetId": target})
+
+    async def on_probe(self, event):
+        """Tells whether what has the focus takes text. Outside of the page that is the address bar."""
+        page = await self.browser.probe()
+        self.answer({"editable": not page or not page["focused"] or page["editable"]})
 
 
 def load_aiortc():
@@ -258,15 +350,27 @@ def encoder_command(width, height):
     ]  # fmt: skip
 
 
+background_tasks = set()
+
+
+def background(work):
+    task = asyncio.create_task(work)
+    background_tasks.add(task)
+    task.add_done_callback(background_tasks.discard)
+
+
+browser = Browser()
+display = None
 current_video = None  # Only one viewer can choose the screen size, so the latest one wins.
 
 
 async def video(headers, query, reader, writer):
-    global current_video
+    global current_video, display
     key = next(h.split(":", 1)[1].strip() for h in headers if h.lower().startswith("sec-websocket-key:"))
     size = urllib.parse.parse_qs(query)
-    width = max(320, min(MAX_WIDTH, int(size["width"][0]))) & ~1
+    width = max(MIN_WIDTH, min(MAX_WIDTH, int(size["width"][0]))) & ~1
     height = max(240, min(MAX_HEIGHT, int(size["height"][0]))) & ~1
+    scale = max(1, min(4, width / MIN_WIDTH, float(size["scale"][0])))
     accept = base64.b64encode(hashlib.sha1((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest()).decode()
     writer.write(
         f"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n".encode()
@@ -276,32 +380,35 @@ async def video(headers, query, reader, writer):
         current_video.close()
     current_video = writer
 
-    mouse = Mouse()
-    await mouse.connect()
+    if not display:
+        connecting = x11.Display()
+        await connecting.connect(DISPLAY)
+        display = connecting
+    await display.set_scale(scale)
+    await display.set_work_area(width, height)
+    await browser.resize(width, height, scale)
     encoder = await asyncio.create_subprocess_exec(*encoder_command(width, height), stdout=asyncio.subprocess.PIPE)
     unshown = asyncio.Semaphore(MAX_UNSHOWN)
-    page_input = PageInput()
-    await page_input.connect()
+    answer = lambda message: writer.write(ws_frame(1, json.dumps(message).encode()))
+    viewer_input = Input(display, browser, answer)
 
     def on_message(data):
         if isinstance(data, bytes):
             unshown.release()
-            return
-        event = json.loads(data)
-        if "method" in event:
-            page_input.handle(event)
         else:
-            mouse.handle(event, width, height)
+            viewer_input.queue.put_nowait(json.loads(data))
 
+    browser.on_windows = lambda: answer({"windows": len(set(browser.windows.values()))})
+    browser.on_windows()
     direct = Direct(on_message)
 
     async def negotiate(sdp):
         try:
-            answer = await direct.answer(sdp)
+            sdp = await direct.answer(sdp)
         except Exception as error:  # The tunnel keeps working, so this is never fatal.
             print("Direct connection:", repr(error), file=sys.stderr, flush=True)
-            answer = None
-        writer.write(ws_frame(1, json.dumps({"answer": answer}).encode()))
+            sdp = None
+        answer({"answer": sdp})
 
     async def send():
         await encoder.stdout.readexactly(32)  # IVF file header
@@ -334,7 +441,7 @@ async def video(headers, query, reader, writer):
             writer.write(ws_frame(9, b""))
 
     essential = [asyncio.create_task(send()), asyncio.create_task(receive())]
-    tasks = [asyncio.create_task(keep_alive())]
+    tasks = [asyncio.create_task(keep_alive()), asyncio.create_task(viewer_input.run())]
     try:
         await asyncio.wait(essential, return_when=asyncio.FIRST_COMPLETED)
     finally:
@@ -344,11 +451,10 @@ async def video(headers, query, reader, writer):
         if encoder.returncode is None:
             encoder.kill()
         await encoder.wait()
-        mouse.close()
-        page_input.close()
+        display.release()
         await direct.close()
         if current_video is writer:
-            current_video = None
+            current_video, browser.on_windows = None, lambda: None
 
 
 async def handle(reader, writer):
@@ -365,8 +471,6 @@ async def handle(reader, writer):
         path, _, query = path.partition("?")
         if not hmac.compare_digest(token.encode(), TOKEN.encode()):
             writer.write(response("404 Not Found"))
-        elif path == "ws":
-            await relay(headers, reader, writer)
         elif path == "video":
             await video(headers, query, reader, writer)
         elif path == "":
@@ -383,6 +487,7 @@ async def handle(reader, writer):
 
 
 async def main():
+    background(browser.run())
     server = await asyncio.start_server(handle, "127.0.0.1", PORT)
     async with server:
         await server.serve_forever()

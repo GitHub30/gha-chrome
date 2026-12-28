@@ -6,181 +6,55 @@
 <style>
   html { overflow: hidden; overscroll-behavior: none }
   body { margin: 0; height: 100dvh; display: flex; flex-direction: column; background: #202124; color: #fff; font: 13px sans-serif }
-  button, input, select { border: 0; border-radius: 14px; padding: 6px 12px; background: #3c4043; color: inherit; font: inherit }
-  #tabs { display: flex; gap: 4px; padding: 6px 6px 0 }
-  .tab { display: flex; flex: 0 1 220px; min-width: 40px; border-radius: 8px 8px 0 0; background: #292a2d }
-  .tab.active { background: #5f6368 }
-  .tab button { background: none }
-  .tab .title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left }
-  .tab .close { padding: 6px 8px }
-  form { display: flex; gap: 6px; padding: 6px }
-  #url { flex: 1; min-width: 0 }
-  #toast { position: fixed; right: 16px; bottom: 16px; max-width: 80vw; padding: 10px 16px; border-radius: 8px;
+  button, select { border: 0; border-radius: 14px; padding: 4px 12px; background: #3c4043; color: inherit; font: inherit }
+  #bar { display: flex; gap: 8px; align-items: center; justify-content: flex-end; padding: 3px 8px; color: #9aa0a6 }
+  #toast { position: fixed; right: 16px; bottom: 48px; max-width: 80vw; padding: 10px 16px; border-radius: 8px;
     background: #323639; color: #fff; box-shadow: 0 2px 8px #0008; opacity: 0; transition: opacity .3s; pointer-events: none }
   #toast.shown { opacity: 1 }
-  #route { align-self: center; white-space: nowrap; color: #9aa0a6 }
+  #route { margin-right: auto }
   #view { flex: 1; min-height: 0; position: relative; display: flex; justify-content: center; align-items: flex-start; overflow: hidden }
   #screen { max-width: 100%; max-height: 100%; user-select: none; touch-action: pinch-zoom }
   #message { position: absolute; top: 40%; font-size: 16px; background: #202124; padding: 8px 16px; border-radius: 8px }
   #message:empty { display: none }
   #keys { position: fixed; top: 0; left: 0; width: 1px; height: 1px; font-size: 16px; opacity: 0; border: 0; padding: 0; resize: none }
-  #options { width: min(80vw, 360px); max-height: 70dvh; padding: 8px; border: 0; border-radius: 12px; background: #323639; color: inherit }
-  #options::backdrop { background: #0008 }
-  #options button { display: block; width: 100%; padding: 12px; background: none; font-size: 16px; text-align: left }
-  #options button[aria-current] { background: #5f6368 }
-  #options button:disabled { opacity: .4 }
+  /* Text that is still being converted. Chrome gets it once it is final. */
+  #keys.composing { top: 8px; left: 10vw; width: 80vw; height: 28px; padding: 8px 12px; box-sizing: content-box; opacity: 1; z-index: 1;
+    border-radius: 8px; background: #323639; color: #fff; box-shadow: 0 2px 8px #0008 }
   #keyboard { display: none }
   @media (pointer: coarse) { #keyboard { display: block } }
   @media (max-width: 600px) { #size { display: none } }
 </style>
-<div id="tabs"><button type="button" id="new" aria-label="新しいタブ">＋</button></div>
-<form id="bar">
-  <button type="button" id="back" aria-label="戻る">←</button>
-  <button type="button" id="forward" aria-label="進む">→</button>
-  <button type="button" id="reload" aria-label="再読み込み">⟳</button>
-  <button type="button" id="keyboard" aria-label="キーボード">⌨</button>
-  <input id="url" aria-label="URL" autocomplete="off" spellcheck="false">
+<div id="view"><textarea id="keys" aria-label="キー入力" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false"></textarea><canvas id="screen" aria-label="Chromeの画面"></canvas><p id="message" role="status"></p></div>
+<div id="bar">
   <span id="route"></span>
+  <button type="button" id="close" hidden>× ウィンドウを閉じる</button>
   <select id="size" aria-label="画面サイズ">
     <option value="">ウィンドウに合わせる</option>
     <option>1920x1080</option>
     <option>1280x720</option>
   </select>
-</form>
-<div id="view"><textarea id="keys" aria-label="キー入力" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false"></textarea><canvas id="screen" aria-label="Chromeの画面"></canvas><p id="message" role="status"></p></div>
-<dialog id="options"></dialog>
+  <button type="button" id="keyboard" aria-label="キーボード">⌨ キーボード</button>
+</div>
 <div id="toast" role="status"></div>
 <script>
 const $ = id => document.getElementById(id);
-const view = $('view'), canvas = $('screen'), keys = $('keys'), url = $('url');
-const pending = new Map();
-const tabs = new Map(); // targetId -> { info, element, session }
-const MAX_WIDTH = 1920, MAX_HEIGHT = 2160, MAX_PIXELS = 1920 * 1080; // Size of the virtual display, and of the video.
+const view = $('view'), canvas = $('screen'), keys = $('keys');
+const MIN_WIDTH = 500, MAX_WIDTH = 1920, MAX_HEIGHT = 2160, MAX_PIXELS = 1920 * 1080; // Size of the virtual display, and of the video.
 const touch = matchMedia('(pointer: coarse)').matches;
 const BASE = location.href.replace(/^http/, 'ws').replace(/[?#].*/, '');
 const context = canvas.getContext('2d', { alpha: false, desynchronized: true });
-let ws, video, videoTimer, directRetryAt = 0, nextId = 0, active, width, height, scale = 1;
-
-function call(method, params = {}, sessionId) {
-  if (ws.readyState !== WebSocket.OPEN) return Promise.resolve({});
-  const id = ++nextId;
-  ws.send(JSON.stringify({ id, method, params, sessionId }));
-  return new Promise(resolve => pending.set(id, resolve));
-}
-// Sends a command to the page in the active tab.
-function send(method, params) {
-  if (method.startsWith('Input.') && video?.direct()) {
-    video.input.send(JSON.stringify({ method, params, target: active }));
-    return Promise.resolve({});
-  }
-  const session = tabs.get(active)?.session;
-  return session ? call(method, params, session) : Promise.resolve({});
-}
-
-const events = {
-  'Target.targetCreated'({ targetInfo: info }) {
-    if (info.type !== 'page' || tabs.has(info.targetId)) return;
-    const element = document.createElement('div');
-    const title = document.createElement('button'), close = document.createElement('button');
-    element.className = 'tab';
-    title.type = close.type = 'button';
-    title.className = 'title';
-    title.onclick = () => activate(info.targetId);
-    close.className = 'close';
-    close.textContent = '×';
-    close.ariaLabel = 'タブを閉じる';
-    close.onclick = () => closeTab(info.targetId);
-    element.append(title, close);
-    $('new').before(element);
-    tabs.set(info.targetId, { info, element });
-    render(info.targetId);
-    // Follow tabs opened by the page or the + button, as Chrome does.
-    if (!active || info.openerId === active) activate(info.targetId);
-  },
-  'Target.targetInfoChanged'({ targetInfo: info }) {
-    if (!tabs.has(info.targetId)) return;
-    tabs.get(info.targetId).info = info;
-    render(info.targetId);
-  },
-  'Target.targetDestroyed'({ targetId }) {
-    if (!tabs.has(targetId)) return;
-    const ids = [...tabs.keys()], index = ids.indexOf(targetId);
-    tabs.get(targetId).element.remove();
-    tabs.delete(targetId);
-    if (targetId !== active) return;
-    active = undefined;
-    const next = ids[index + 1] ?? ids[index - 1];
-    if (next) activate(next);
-  },
-  'Page.javascriptDialogOpening'({ type, message, defaultPrompt }, session) {
-    const answer = type === 'prompt' ? prompt(message, defaultPrompt)
-      : type === 'alert' ? alert(message) ?? true : confirm(message || 'このページを離れますか？');
-    call('Page.handleJavaScriptDialog',
-      { accept: answer !== false && answer !== null, promptText: type === 'prompt' ? answer ?? '' : undefined }, session);
-  },
-};
-
-function render(id) {
-  const { info, element } = tabs.get(id);
-  const label = info.title || info.url || '新しいタブ';
-  element.firstChild.textContent = label === 'about:blank' ? '新しいタブ' : label;
-  element.firstChild.title = label;
-  element.classList.toggle('active', id === active);
-  if (id === active && document.activeElement !== url) url.value = info.url === 'about:blank' ? '' : info.url;
-}
-
-async function activate(id) {
-  if (id === active) return;
-  active = id;
-  url.blur();
-  for (const key of tabs.keys()) render(key);
-  const tab = tabs.get(id);
-  if (!tab.session) {
-    const { sessionId } = await call('Target.attachToTarget', { targetId: id, flatten: true });
-    tab.session = sessionId;
-    call('Page.enable', {}, sessionId);
-    call('Emulation.setFocusEmulationEnabled', { enabled: true }, sessionId);
-  }
-  if (id !== active) return;
-  call('Target.activateTarget', { targetId: id });
-  fillScreen(id);
-  resize();
-  if (tab.info.url === 'about:blank') url.focus(); else focusKeys();
-}
-
-// Pop-up windows open smaller than the captured screen.
-async function fillScreen(targetId) {
-  const { windowId, bounds } = await call('Browser.getWindowForTarget', { targetId });
-  if (!bounds || (!bounds.left && !bounds.top && bounds.width >= MAX_WIDTH && bounds.height >= MAX_HEIGHT)) return;
-  await call('Browser.setWindowBounds', { windowId, bounds: { windowState: 'normal' } });
-  await call('Browser.setWindowBounds', { windowId, bounds: { left: 0, top: 0, width: MAX_WIDTH, height: MAX_HEIGHT } });
-  call('Browser.setWindowBounds', { windowId, bounds: { windowState: 'fullscreen' } });
-}
-
-async function newTab() {
-  const { targetId } = await call('Target.createTarget', { url: 'about:blank' });
-  if (tabs.has(targetId)) activate(targetId);
-}
-async function closeTab(id) {
-  // Closing the last tab would quit Chrome.
-  if (tabs.size === 1) await newTab();
-  call('Target.closeTarget', { targetId: id });
-}
+let video, videoTimer, directRetryAt = 0, width, height, scale;
 
 function resize() {
   const [w, h] = $('size').value ? $('size').value.split('x').map(Number) : [view.clientWidth, view.clientHeight];
   // Phones have small pages with several pixels per CSS pixel.
   const newScale = touch && !$('size').value
     ? Math.max(1, Math.min(devicePixelRatio, Math.sqrt(MAX_PIXELS / (w * h)), MAX_WIDTH / w, MAX_HEIGHT / h)) : 1;
-  // The encoder needs even sizes.
-  const newWidth = Math.max(320, Math.min(MAX_WIDTH, w * newScale)) & ~1;
-  const newHeight = Math.max(240, Math.min(MAX_HEIGHT, MAX_PIXELS / newWidth, h * newScale)) & ~1;
+  // The encoder needs even sizes. In windows narrower than Chrome allows, the picture is shrunk to fit.
+  const newWidth = Math.max(MIN_WIDTH, Math.min(MAX_WIDTH, w * newScale)) & ~1;
+  const newHeight = Math.max(240, Math.min(MAX_HEIGHT, MAX_PIXELS / newWidth, h * Math.max(newScale, newWidth / w))) & ~1;
   const changed = newWidth !== width || newHeight !== height;
-  [width, height, scale] = [newWidth, newHeight, newScale];
-  send('Emulation.setDeviceMetricsOverride', {
-    width: Math.round(width / scale), height: Math.round(height / scale), deviceScaleFactor: scale, scale, mobile: false,
-    dontSetVisibleSize: scale !== 1, // Otherwise the scaled page is cut off at its unscaled size.
-  });
+  [width, height, scale] = [newWidth, newHeight, Math.min(newScale, newWidth / MIN_WIDTH)];
   if (changed || !video) connectVideo();
 }
 
@@ -220,12 +94,14 @@ class VideoLink {
       error: e => { console.error(e); this.close(); },
     });
     this.decoder.configure({ codec: 'av01.0.08M.08', optimizeForLatency: true });
-    this.socket = new WebSocket(`${BASE}video?width=${width}&height=${height}`);
+    this.socket = new WebSocket(`${BASE}video?width=${width}&height=${height}&scale=${scale}`);
     this.socket.binaryType = 'arraybuffer';
     this.socket.onopen = () => this.tryDirectly(Math.max(0, directRetryAt - Date.now()));
     this.socket.onmessage = ({ data }) => {
       if (typeof data !== 'string') return this.receive(data);
-      const { answer } = JSON.parse(data);
+      const { answer, editable, windows } = JSON.parse(data);
+      if (windows !== undefined) return void ($('close').hidden = windows < 2);
+      if (editable !== undefined) return editable ? keys.focus() : keys.blur();
       if (!answer) return this.stayOnTunnel('server has no WebRTC');
       this.peer?.setRemoteDescription({ type: 'answer', sdp: answer }).catch(e => this.stayOnTunnel(e.message));
     };
@@ -342,50 +218,22 @@ class VideoLink {
   }
 }
 let resizeTimer;
-new ResizeObserver(() => { clearTimeout(resizeTimer); resizeTimer = setTimeout(resize, 200); }).observe(view);
+new ResizeObserver(() => { if (video) { clearTimeout(resizeTimer); resizeTimer = setTimeout(resize, 200); } }).observe(view);
 $('size').onchange = () => { resize(); focusKeys(); };
 
-// Chrome does not announce every title change.
-setInterval(async () => {
-  if (!active) return;
-  const { targetInfo } = await call('Target.getTargetInfo', { targetId: active });
-  if (targetInfo) events['Target.targetInfoChanged']({ targetInfo });
-}, 1000);
-
-function connect() {
-  ws = new WebSocket(BASE + 'ws');
-  ws.onopen = () => call('Target.setDiscoverTargets', { discover: true });
-  ws.onmessage = ({ data }) => {
-    const msg = JSON.parse(data);
-    if (msg.id) { pending.get(msg.id)?.(msg.result ?? {}); pending.delete(msg.id); }
-    else events[msg.method]?.(msg.params, msg.sessionId);
-  };
-  ws.onclose = () => {
-    pending.clear();
-    for (const { element } of tabs.values()) element.remove();
-    tabs.clear();
-    active = undefined;
-    setTimeout(connect, 1000);
-  };
-}
 (async () => {
   const support = window.VideoDecoder && await VideoDecoder.isConfigSupported({ codec: 'av01.0.08M.08' });
-  if (support?.supported) connect();
+  if (support?.supported) resize();
   else $('message').textContent = 'このブラウザはAV1の再生に対応していません。最新のChromeで開いてください。';
 })();
 
-const modifiers = e => e.altKey | e.ctrlKey << 1 | e.metaKey << 2 | e.shiftKey << 3;
+const send = event => video?.send(JSON.stringify(event));
 function position(e) {
   const r = canvas.getBoundingClientRect();
   return { x: Math.round((e.clientX - r.left) * width / r.width), y: Math.round((e.clientY - r.top) * height / r.height) };
 }
-function mouse(type, e, button = e.button) {
-  video?.send(JSON.stringify({ type, ...position(e), button, modifiers: modifiers(e) }));
-}
-function wheel(e, deltaX, deltaY) {
-  const { x, y } = position(e);
-  send('Input.dispatchMouseEvent', { type: 'mouseWheel', x: x / scale, y: y / scale, modifiers: modifiers(e), deltaX, deltaY });
-}
+function mouse(type, e, button = e.button) { send({ type, ...position(e), button }); }
+function wheel(e, dx, dy) { send({ type: 'wheel', ...position(e), dx, dy }); }
 // Focusing the text area opens the on-screen keyboard of phones.
 function focusKeys() { if (!touch) keys.focus(); }
 
@@ -457,45 +305,12 @@ function click(e, button) {
   mouse('down', e, button);
   mouse('up', e, button);
 }
-// Finds the focused element. Frames of other sites cannot be looked into, the keyboard button covers them.
-const FOCUSED = `let e = document.activeElement;
-  for (let inner; inner = e?.shadowRoot?.activeElement ?? e?.contentDocument?.activeElement;) e = inner;`;
-async function tap(e) {
+function tap(e) {
   click(e, 0);
-  await new Promise(resolve => setTimeout(resolve, 200));
-  const { result } = await send('Runtime.evaluate', { returnByValue: true, expression: `(() => { ${FOCUSED}
-    if (e?.tagName === 'SELECT' && !e.multiple && e.size < 2)
-      return { selected: e.selectedIndex, options: [...e.options].map(o => ({ text: o.label, disabled: o.disabled || !!o.parentElement.disabled })) };
-    return { editable: !!e && (e.isContentEditable || e.tagName === 'TEXTAREA' ||
-      e.tagName === 'INPUT' && !/^(button|checkbox|color|file|image|radio|range|reset|submit)$/.test(e.type)) };
-  })()` });
-  if (result?.value?.editable) keys.focus(); else document.activeElement?.blur();
-  if (result?.value?.options && scale !== 1) choose(result.value);
+  // The answer opens or closes the keyboard.
+  setTimeout(() => send({ type: 'probe' }), 200);
 }
-
-// Chrome shows the list of a <select> tiny and in the corner when the page is scaled, so replace it.
-function choose({ selected, options }) {
-  press('Escape', 'Escape', 27);
-  const list = $('options');
-  list.replaceChildren(...options.map(({ text, disabled }, index) => {
-    const button = document.createElement('button');
-    button.textContent = text || '\u00a0';
-    button.disabled = disabled;
-    if (index === selected) button.setAttribute('aria-current', 'true');
-    button.onclick = () => {
-      list.close();
-      send('Runtime.evaluate', { userGesture: true, expression: `(() => { ${FOCUSED}
-        if (e?.tagName !== 'SELECT' || e.selectedIndex === ${index}) return;
-        e.selectedIndex = ${index};
-        for (const type of ['input', 'change']) e.dispatchEvent(new Event(type, { bubbles: true }));
-      })()` });
-    };
-    return button;
-  }));
-  list.showModal();
-  list.querySelector('[aria-current]')?.scrollIntoView({ block: 'center' });
-}
-$('options').onclick = e => { if (e.target === $('options')) $('options').close(); };
+$('close').onclick = () => { send({ type: 'close_window' }); focusKeys(); };
 $('keyboard').onpointerdown = e => e.preventDefault();
 $('keyboard').onmousedown = e => e.preventDefault();
 $('keyboard').onclick = () => { if (document.activeElement === keys) keys.blur(); else keys.focus(); };
@@ -507,61 +322,38 @@ visualViewport.onresize = () => {
   canvas.style.transform = shift ? `translateY(${-shift}px)` : '';
 };
 
-function key(type, e) {
-  // Leave IME input and pasting to the textarea.
+function key(down, e) {
+  // Leave IME input and pasting to the text area.
   if (e.isComposing || e.keyCode === 229 || ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'v')) return;
   e.preventDefault();
-  const text = type === 'keyDown' && !e.ctrlKey && !e.metaKey
-    ? (e.key === 'Enter' ? '\r' : e.key.length === 1 ? e.key : undefined) : undefined;
-  send('Input.dispatchKeyEvent', {
-    type: type === 'keyDown' && !text ? 'rawKeyDown' : type, text, modifiers: modifiers(e),
-    key: e.key, code: e.code, windowsVirtualKeyCode: e.keyCode, autoRepeat: e.repeat,
-  });
+  // The virtual display repeats held keys itself.
+  if (!e.repeat) send({ type: 'key', key: e.key, down });
 }
-keys.onkeydown = e => key('keyDown', e);
-keys.onkeyup = e => key('keyUp', e);
+keys.onkeydown = e => key(true, e);
+keys.onkeyup = e => key(false, e);
+keys.onblur = () => { keys.classList.remove('composing'); send({ type: 'release' }); };
 // On-screen keyboards and IMEs change the text instead of sending keys. A space stays in
 // front of the cursor, because deleting in an empty field causes no event.
 function resetKeys() { keys.value = ' '; keys.setSelectionRange(1, 1); }
 resetKeys();
 keys.onfocus = resetKeys;
-function press(key, code, keyCode, text) {
-  const event = { key, code, windowsVirtualKeyCode: keyCode };
-  send('Input.dispatchKeyEvent', { type: text ? 'keyDown' : 'rawKeyDown', text, ...event });
-  send('Input.dispatchKeyEvent', { type: 'keyUp', ...event });
+function press(key) {
+  send({ type: 'key', key, down: true });
+  send({ type: 'key', key, down: false });
 }
-keys.addEventListener('compositionupdate', e => {
-  send('Input.imeSetComposition', { text: e.data, selectionStart: e.data.length, selectionEnd: e.data.length });
-});
+keys.addEventListener('compositionstart', () => keys.classList.add('composing'));
 keys.addEventListener('compositionend', e => {
-  if (e.data) send('Input.insertText', { text: e.data });
+  keys.classList.remove('composing');
+  if (e.data) send({ type: 'text', text: e.data });
   resetKeys();
 });
 keys.oninput = e => {
   if (e.isComposing || e.inputType === 'insertCompositionText') return;
-  if (e.inputType === 'deleteContentBackward') press('Backspace', 'Backspace', 8);
-  else if (e.inputType === 'insertLineBreak' || e.inputType === 'insertParagraph') press('Enter', 'Enter', 13, '\r');
-  else if (e.data) send('Input.insertText', { text: e.data });
+  if (e.inputType === 'deleteContentBackward') press('Backspace');
+  else if (e.inputType === 'insertLineBreak' || e.inputType === 'insertParagraph') press('Enter');
+  else if (e.data) send({ type: 'text', text: e.data });
   resetKeys();
 };
-keys.onpaste = e => { e.preventDefault(); send('Input.insertText', { text: e.clipboardData.getData('text') }); };
-
-$('bar').onsubmit = e => {
-  e.preventDefault();
-  const u = url.value.trim();
-  if (!u) return;
-  send('Page.navigate', { url: /^([a-z][a-z0-9+.-]*:\/\/|about:|data:)/i.test(u) ? u : 'https://' + u });
-  url.blur();
-  focusKeys();
-};
-async function go(step) {
-  const { currentIndex, entries } = await send('Page.getNavigationHistory');
-  const entry = entries?.[currentIndex + step];
-  if (entry) send('Page.navigateToHistoryEntry', { entryId: entry.id });
-}
-$('back').onclick = () => go(-1);
-$('forward').onclick = () => go(1);
-$('reload').onclick = () => send('Page.reload');
-$('new').onclick = newTab;
+keys.onpaste = e => { e.preventDefault(); send({ type: 'paste', text: e.clipboardData.getData('text') }); };
 </script>
 </html>
