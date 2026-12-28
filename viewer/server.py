@@ -5,9 +5,12 @@ Everything but the password form at / is under /<secret>/. Needs the standard li
 an ffmpeg with libaom. With the packages of requirements.txt in $RTC_PACKAGES, video and
 input also move from the tunnel to a direct WebRTC connection where the network allows it.
 Shows Chrome on an X11 display, or with GNOME=1 instead of DISPLAY a GNOME desktop.
+SOUND is the directory with the speaker and the microphone of viewer/audio.sh.
 """
 import asyncio
 import base64
+import contextlib
+import fcntl
 import hashlib
 import hmac
 import itertools
@@ -33,6 +36,8 @@ MIN_WIDTH, MAX_WIDTH, MAX_HEIGHT, FPS = 500, 1920, 2160, 30  # Chrome's narrowes
 MAX_UNSHOWN = 20
 RTC_PACKAGES = os.environ.get("RTC_PACKAGES", "")
 STUN_SERVERS = ["stun:stun.cloudflare.com:3478", "stun:stun.l.google.com:19302"]
+SOUND = os.environ.get("SOUND")
+SOUND_NUMBER = 0xFFFFFFFF  # Marks sound among the numbered video frames in the tunnel.
 CHUNK = 16 * 1024  # Largest message that every WebRTC implementation accepts.
 GNOME = bool(os.environ.get("GNOME"))
 PAGE = pathlib.Path(__file__).with_name("index.html").read_bytes()
@@ -308,11 +313,63 @@ def load_aiortc():
     return aiortc
 
 
+async def ogg_packets(reader):
+    """Returns the packets of an Ogg stream that has one packet per page."""
+    while True:
+        head = await reader.readexactly(27)
+        yield await reader.readexactly(sum(await reader.readexactly(head[26])))
+
+
+class Sound:
+    """Passes sound on between the viewer and the pipes that PipeWire's speaker and microphone are."""
+
+    def __init__(self):
+        self.send, self.microphone = lambda packet: None, None
+
+    async def run(self):
+        while SOUND:
+            try:
+                await self.play()
+            except (OSError, asyncio.IncompleteReadError):  # Not everything is installed yet.
+                pass
+            await asyncio.sleep(0.5)
+
+    async def play(self):
+        speaker = os.open(f"{SOUND}/speaker", os.O_RDONLY | os.O_NONBLOCK)
+        try:
+            with contextlib.suppress(BlockingIOError):  # Skip what was played before.
+                while os.read(speaker, 1 << 16):
+                    pass
+            os.set_blocking(speaker, True)
+            encoder = await asyncio.create_subprocess_exec(
+                FFMPEG, "-nostdin", "-loglevel", "error", "-probesize", "32", "-f", "s16le", "-ar", "48000", "-ac", "2", "-i", "pipe:0",
+                "-c:a", "libopus", "-b:a", "96k", "-application", "lowdelay", "-frame_duration", "20",
+                "-page_duration", "20000", "-flush_packets", "1", "-f", "ogg", "pipe:1",
+                stdin=speaker, stdout=asyncio.subprocess.PIPE,
+            )  # fmt: skip
+        finally:
+            os.close(speaker)
+        async for packet in ogg_packets(encoder.stdout):
+            # Silence takes 3 bytes, and the first two packets are headers.
+            if len(packet) > 3 and not packet.startswith(b"Opus"):
+                self.send(packet)
+
+    def record(self, data):
+        """Takes 16-bit samples, 24000 per second."""
+        try:
+            if self.microphone is None:
+                self.microphone = os.open(f"{SOUND}/microphone", os.O_RDWR | os.O_NONBLOCK)
+                fcntl.fcntl(self.microphone, fcntl.F_SETPIPE_SZ, 4096)  # At most 85 ms may wait.
+            os.write(self.microphone, data)
+        except OSError:  # Full, as no program is listening, or not installed yet.
+            pass
+
+
 class Direct:
-    """The server's end of the direct connection. The viewer opens one channel per direction."""
+    """The server's end of the direct connection. The viewer opens the channels."""
 
     def __init__(self, on_message):
-        self.connection = self.frames = None
+        self.connection = self.frames = self.sound = None
         self.on_message = on_message
 
     async def answer(self, sdp):
@@ -326,8 +383,11 @@ class Direct:
         def opened(channel):
             if channel.label == "video":
                 self.frames = channel
+            elif channel.label == "sound":
+                self.sound = channel
+                channel.on("message", sound.record)
             else:
-                channel.on("message", self.on_message)
+                channel.on("message", lambda data: self.on_message(data, channel.send))
 
         await self.connection.setRemoteDescription(rtc.RTCSessionDescription(sdp, "offer"))
         await self.connection.setLocalDescription(await self.connection.createAnswer())
@@ -342,6 +402,13 @@ class Direct:
             self.frames.send(struct.pack(">I?", number, last) + frame[start : start + CHUNK])
         return True
 
+    def send_sound(self, packet):
+        if not self.sound or self.sound.readyState != "open":
+            return False
+        if self.sound.bufferedAmount < CHUNK:
+            self.sound.send(packet)
+        return True
+
     async def close(self):
         if self.connection:
             await self.connection.close()
@@ -349,7 +416,7 @@ class Direct:
 
 def encoder_command(width, height):
     if GNOME:  # Reads what Gnome.capture writes.
-        source = ["-f", "rawvideo", "-pixel_format", "yuv420p", "-use_wallclock_as_timestamps", "1", "-video_size", f"{width}x{height}"]
+        source = ["-f", "rawvideo", "-pixel_format", "nv12", "-use_wallclock_as_timestamps", "1", "-video_size", f"{width}x{height}"]
         source += ["-color_range", "tv", "-colorspace", "bt709", "-i", "pipe:0"]
     else:
         source = ["-f", "x11grab", "-draw_mouse", "0", "-framerate", str(FPS), "-video_size", f"{width}x{height}", "-i", f"{DISPLAY}+0,0"]
@@ -375,6 +442,7 @@ def background(work):
 
 
 browser = gnome.Gnome() if GNOME else Browser()
+sound = Sound()
 display = None
 current_video = None  # Only one viewer can choose the screen size, so the latest one wins.
 
@@ -383,7 +451,7 @@ async def video(headers, query, reader, writer):
     global current_video, display
     key = next(h.split(":", 1)[1].strip() for h in headers if h.lower().startswith("sec-websocket-key:"))
     size = urllib.parse.parse_qs(query)
-    width = max(MIN_WIDTH, min(MAX_WIDTH, int(size["width"][0]))) & ~1
+    width = max(MIN_WIDTH, min(MAX_WIDTH, int(size["width"][0]))) & ~3  # GStreamer pads the lines of other widths.
     height = max(240, min(MAX_HEIGHT, int(size["height"][0]))) & ~1
     scale = max(1, min(4, width / MIN_WIDTH, float(size["scale"][0])))
     accept = base64.b64encode(hashlib.sha1((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest()).decode()
@@ -406,20 +474,31 @@ async def video(headers, query, reader, writer):
         await display.set_work_area(width, height)
     await browser.resize(width, height, scale)
     frames = browser.frames if GNOME else None
+    if GNOME:
+        await browser.set_mouse(size.get("mouse") == ["1"])
     encoder = await asyncio.create_subprocess_exec(*encoder_command(width, height), stdin=frames, stdout=asyncio.subprocess.PIPE)
     unshown = asyncio.Semaphore(MAX_UNSHOWN)
     answer = lambda message: writer.write(ws_frame(1, json.dumps(message).encode()))
     viewer_input = Input(display, browser, answer)
 
-    def on_message(data):
+    def on_message(data, reply=lambda text: writer.write(ws_frame(1, text.encode()))):
         if isinstance(data, bytes):
-            unshown.release()
+            unshown.release() if len(data) == 1 else sound.record(data)
+        elif "ping" in (message := json.loads(data)):  # Measures the delay, so it goes back the same way at once.
+            reply(json.dumps({"pong": message["ping"]}))
         else:
-            viewer_input.queue.put_nowait(json.loads(data))
+            viewer_input.queue.put_nowait(message)
 
     browser.on_windows = lambda: answer({"windows": len(set(browser.windows.values()))})
     browser.on_windows()
     direct = Direct(on_message)
+
+    def send_sound(packet):
+        # Late sound is of no use, so leave it out when the tunnel is congested.
+        if not direct.send_sound(packet) and writer.transport.get_write_buffer_size() < CHUNK * 8:
+            writer.write(ws_frame(2, struct.pack(">I?", SOUND_NUMBER, True) + packet))
+
+    sound.send = send_sound
 
     async def negotiate(sdp):
         try:
@@ -475,7 +554,7 @@ async def video(headers, query, reader, writer):
         display.release()
         await direct.close()
         if current_video is writer:
-            current_video, browser.on_windows = None, lambda: None
+            current_video, browser.on_windows, sound.send = None, lambda: None, lambda packet: None
 
 
 async def handle(reader, writer):
@@ -509,6 +588,7 @@ async def handle(reader, writer):
 
 async def main():
     background(browser.run())
+    background(sound.run())
     server = await asyncio.start_server(handle, "127.0.0.1", PORT)
     async with server:
         await server.serve_forever()
