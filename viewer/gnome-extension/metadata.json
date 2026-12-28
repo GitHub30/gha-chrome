@@ -1,0 +1,6 @@
+{
+  "uuid": "viewer@gha-chrome",
+  "name": "Viewer",
+  "description": "Lets viewer/gnome.py enter any text",
+  "shell-version": ["50"]
+}

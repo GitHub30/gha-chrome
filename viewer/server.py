@@ -1,10 +1,10 @@
 """Serve the viewer page, stream the screen as AV1 and pass input on to Chrome.
 
-Usage: DISPLAY=:99 VIEWER_TOKEN=<secret> FFMPEG=<path> python3 server.py
+Usage: VIEWER_TOKEN=<secret> FFMPEG=<path> DISPLAY=:99 python3 server.py
 Everything but the password form at / is under /<secret>/. Needs the standard library and
 an ffmpeg with libaom. With the packages of requirements.txt in $RTC_PACKAGES, video and
 input also move from the tunnel to a direct WebRTC connection where the network allows it.
-Shows Chrome, or with GNOME=1 a GNOME desktop.
+Shows Chrome on an X11 display, or with GNOME=1 instead of DISPLAY a GNOME desktop.
 """
 import asyncio
 import base64
@@ -26,7 +26,7 @@ import x11
 PORT = int(os.environ.get("VIEWER_PORT", "6080"))
 CDP_PORT = int(os.environ.get("CDP_PORT", "9222"))
 TOKEN = os.environ["VIEWER_TOKEN"]
-DISPLAY = os.environ["DISPLAY"]
+DISPLAY = os.environ.get("DISPLAY")
 FFMPEG = os.environ.get("FFMPEG", "ffmpeg")
 MIN_WIDTH, MAX_WIDTH, MAX_HEIGHT, FPS = 500, 1920, 2160, 30  # Chrome's narrowest window. Tall enough for phones.
 # Frames sent but not yet shown. Keeps a slow connection from building up delay.
@@ -197,6 +197,11 @@ class Browser:
         self.width, self.height, self.scale = width, height, scale
         await asyncio.gather(*(self.fit(target) for target in list(self.pages)))
 
+    async def editable(self):
+        """Tells whether what has the focus takes text. Outside of the page that is the address bar."""
+        page = await self.probe()
+        return not page or not page["focused"] or page["editable"]
+
     async def probe(self):
         """Describes the page in front."""
         sessions = [session for session in self.pages.values() if session]
@@ -223,7 +228,7 @@ class Input:
             event = await self.queue.get()
             try:
                 await getattr(self, "on_" + event["type"])(event)
-            except (KeyError, TypeError, ValueError, AttributeError, asyncio.TimeoutError) as error:
+            except (KeyError, TypeError, ValueError, AttributeError, asyncio.TimeoutError, RuntimeError) as error:
                 print("Input:", repr(error), file=sys.stderr, flush=True)
 
     def move(self, event):
@@ -245,6 +250,9 @@ class Input:
 
     async def on_wheel(self, event):
         x, y = self.move(event)
+        if GNOME:
+            self.display.scroll(float(event["dx"]), float(event["dy"]))
+            return
         now = asyncio.get_running_loop().time()
         if now - self.last_wheel > 0.3:
             self.page = await self.browser.probe()
@@ -286,11 +294,7 @@ class Input:
                 self.browser.send("Target.closeTarget", {"targetId": target})
 
     async def on_probe(self, event):
-        """Tells whether what has the focus takes text. Outside of the page that is the address bar."""
-        if GNOME:  # Unknown there, so leave the keyboard as it is.
-            return
-        page = await self.browser.probe()
-        self.answer({"editable": not page or not page["focused"] or page["editable"]})
+        self.answer({"editable": await self.browser.editable()})
 
 
 def load_aiortc():
@@ -344,9 +348,13 @@ class Direct:
 
 
 def encoder_command(width, height):
+    if GNOME:  # Reads what Gnome.capture writes.
+        source = ["-f", "rawvideo", "-pixel_format", "yuv420p", "-use_wallclock_as_timestamps", "1", "-video_size", f"{width}x{height}"]
+        source += ["-color_range", "tv", "-colorspace", "bt709", "-i", "pipe:0"]
+    else:
+        source = ["-f", "x11grab", "-draw_mouse", "0", "-framerate", str(FPS), "-video_size", f"{width}x{height}", "-i", f"{DISPLAY}+0,0"]
     return [
-        FFMPEG, "-nostdin", "-loglevel", "error",
-        "-f", "x11grab", "-draw_mouse", "0", "-framerate", str(FPS), "-video_size", f"{width}x{height}", "-i", f"{DISPLAY}+0,0",
+        FFMPEG, "-nostdin", "-loglevel", "error", *source,
         # Skip unchanged frames, but let a few through so that the picture sharpens after motion.
         "-vf", "mpdecimate=hi=1:lo=1:frac=0:keep=6,scale=out_color_matrix=bt709:out_range=tv,format=yuv420p",
         "-fps_mode", "passthrough", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
@@ -387,7 +395,9 @@ async def video(headers, query, reader, writer):
         current_video.close()
     current_video = writer
 
-    if not display:
+    if GNOME:
+        display = browser
+    elif not display:
         connecting = x11.Display()
         await connecting.connect(DISPLAY)
         display = connecting
@@ -395,7 +405,8 @@ async def video(headers, query, reader, writer):
         await display.set_scale(scale)
         await display.set_work_area(width, height)
     await browser.resize(width, height, scale)
-    encoder = await asyncio.create_subprocess_exec(*encoder_command(width, height), stdout=asyncio.subprocess.PIPE)
+    frames = browser.frames if GNOME else None
+    encoder = await asyncio.create_subprocess_exec(*encoder_command(width, height), stdin=frames, stdout=asyncio.subprocess.PIPE)
     unshown = asyncio.Semaphore(MAX_UNSHOWN)
     answer = lambda message: writer.write(ws_frame(1, json.dumps(message).encode()))
     viewer_input = Input(display, browser, answer)
@@ -459,6 +470,8 @@ async def video(headers, query, reader, writer):
         if encoder.returncode is None:
             encoder.kill()
         await encoder.wait()
+        if GNOME and current_video is writer:
+            await browser.stop()
         display.release()
         await direct.close()
         if current_video is writer:
