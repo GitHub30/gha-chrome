@@ -14,7 +14,7 @@ permissions: {}
 jobs:
   tunnel:
     runs-on: ubuntu-latest
-    timeout-minutes: 18
+    timeout-minutes: 23
     env:
       GNOME: "1"
       DBUS_SESSION_BUS_ADDRESS: unix:path=/run/user/1001/bus
@@ -58,6 +58,8 @@ jobs:
           echo "$url"
           echo "::notice title=GNOME::$url"
           echo "[$url]($url)" >> "$GITHUB_STEP_SUMMARY"
+      - name: Check until the URL can be opened
+        run: bash viewer/check.sh
       - name: Wait for GNOME, the page shows it as soon as it runs
         wait: [gnome, ffmpeg]
       - name: Keep tunnel open for 10 minutes (cancel the run to close it)

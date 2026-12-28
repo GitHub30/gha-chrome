@@ -14,7 +14,7 @@ permissions: {}
 jobs:
   tunnel:
     runs-on: ubuntu-latest
-    timeout-minutes: 17
+    timeout-minutes: 23
     env:
       DISPLAY: ":99"
       XDG_RUNTIME_DIR: /run/user/1001
@@ -85,6 +85,8 @@ jobs:
           echo "$url"
           echo "::notice title=Chrome::$url"
           echo "[$url]($url)" >> "$GITHUB_STEP_SUMMARY"
+      - name: Check until the URL can be opened
+        run: bash viewer/check.sh
       - name: Wait for Chrome, the page shows it as soon as it runs
         wait: [chrome, ffmpeg]
       - name: Keep tunnel open for 10 minutes (cancel the run to close it)
