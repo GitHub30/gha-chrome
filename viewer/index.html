@@ -13,6 +13,9 @@
   .tab .close { padding: 6px 8px }
   form { display: flex; gap: 6px; padding: 6px }
   #url { flex: 1; min-width: 0 }
+  #toast { position: fixed; right: 16px; bottom: 16px; max-width: 80vw; padding: 10px 16px; border-radius: 8px;
+    background: #323639; color: #fff; box-shadow: 0 2px 8px #0008; opacity: 0; transition: opacity .3s; pointer-events: none }
+  #toast.shown { opacity: 1 }
   #route { align-self: center; white-space: nowrap; color: #9aa0a6 }
   #view { flex: 1; min-height: 0; position: relative; display: flex; justify-content: center; align-items: flex-start }
   #screen { max-width: 100%; max-height: 100%; user-select: none }
@@ -26,7 +29,7 @@
   <button type="button" id="forward" aria-label="進む">→</button>
   <button type="button" id="reload" aria-label="再読み込み">⟳</button>
   <input id="url" aria-label="URL" autocomplete="off" spellcheck="false">
-  <span id="route" role="status"></span>
+  <span id="route"></span>
   <select id="size" aria-label="画面サイズ">
     <option value="">ウィンドウに合わせる</option>
     <option>1920x1080</option>
@@ -34,6 +37,7 @@
   </select>
 </form>
 <div id="view"><textarea id="keys" aria-label="キー入力"></textarea><canvas id="screen" aria-label="Chromeの画面"></canvas><p id="message" role="status"></p></div>
+<div id="toast" role="status"></div>
 <script>
 const $ = id => document.getElementById(id);
 const view = $('view'), canvas = $('screen'), keys = $('keys'), url = $('url');
@@ -173,9 +177,20 @@ function connectVideo() {
   });
 }
 
+let toastTimer, announced;
+// Resizing reconnects, so only an actual change of the route is announced.
+function announce(route, text) {
+  if (route === announced) return;
+  announced = route;
+  $('toast').textContent = text;
+  $('toast').classList.add('shown');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => $('toast').classList.remove('shown'), 5000);
+}
+
 class VideoLink {
   constructor() {
-    $('route').textContent = 'トンネル経由';
+    $('route').textContent = 'WebSocket';
     this.expected = 0; // Number of the next frame to decode.
     this.frames = new Map(); // Frames that overtook others while the route changed.
     this.attempts = 0;
@@ -210,7 +225,7 @@ class VideoLink {
     frames.binaryType = 'arraybuffer';
     frames.onmessage = ({ data }) => this.receive(data);
     this.input = peer.createDataChannel('input');
-    this.input.onopen = () => { this.moved = true; $('route').textContent = '直接接続'; };
+    this.input.onopen = () => { this.moved = true; $('route').textContent = 'WebRTC'; this.announceDirect(peer); };
     let lost;
     peer.onconnectionstatechange = () => {
       clearTimeout(lost);
@@ -231,9 +246,16 @@ class VideoLink {
     this.socket.send(JSON.stringify({ offer: sdp }));
   }
 
+  async announceDirect(peer) {
+    const stats = [...(await peer.getStats()).values()];
+    const rtt = stats.find(s => s.type === 'candidate-pair' && s.nominated && s.currentRoundTripTime !== undefined)?.currentRoundTripTime;
+    if (this === video) announce('WebRTC', `WebRTCで直接接続しました${rtt === undefined ? '' : `(往復 ${Math.round(rtt * 1000)} ms)`}`);
+  }
+
   stayOnTunnel(reason) {
     if (this.moved || !this.peer) return;
     console.info('No direct connection:', reason);
+    announce('WebSocket', `WebSocket(トンネル経由)で接続中です。WebRTCは未接続: ${reason}`);
     this.peer.close();
     this.peer = undefined;
     // The server may still be installing its part, or a packet was lost.
@@ -245,6 +267,7 @@ class VideoLink {
     if (this !== video) return;
     if (!this.moved) return this.stayOnTunnel('failed');
     directRetryAt = Date.now() + 30000;
+    announce('WebSocket', 'WebRTCが切れたため、WebSocket(トンネル経由)に戻しました');
     connectVideo();
   }
 
