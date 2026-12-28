@@ -10,7 +10,7 @@ if [ "$1" = gnome ]; then
     gnome-shell-extension-ubuntu-dock gnome-shell-extension-appindicator gir1.2-dbusmenu-glib-0.4
     yaru-theme-gnome-shell yaru-theme-gtk yaru-theme-icon adwaita-icon-theme librsvg2-common
     gnome-settings-daemon libgl1-mesa-dri at-spi2-core xdg-user-dirs language-pack-ja language-pack-gnome-ja
-    nautilus ptyxis gnome-text-editor gnome-calculator resources gnome-control-center
+    nautilus ptyxis gnome-text-editor gnome-calculator resources gnome-control-center network-manager
     libeatmydata1 python3-gi gstreamer1.0-pipewire gstreamer1.0-tools gstreamer1.0-plugins-base
   )
 fi
@@ -18,6 +18,10 @@ fi
 sudo sysctl -q vm.dirty_background_ratio=60 vm.dirty_ratio=80 vm.dirty_expire_centisecs=100000 vm.dirty_writeback_centisecs=0
 
 if [ "$1" = gnome ]; then
+  # GNOME's settings show an error without NetworkManager. It must leave the runner's connection alone.
+  sudo mkdir -p /etc/NetworkManager/conf.d
+  printf '%s\n' '[main]' dns=none rc-manager=unmanaged '[keyfile]' 'unmanaged-devices=*' |
+    sudo tee /etc/NetworkManager/conf.d/viewer.conf > /dev/null
   # What GNOME draws with is part of the image, but reading it from the disk for the first time is slow.
   for file in /usr/lib/x86_64-linux-gnu/libgallium-*.so; do
     cat "$file" $(ldd "$file" | awk '/libLLVM/ { print $3 }') > /dev/null

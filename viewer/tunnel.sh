@@ -26,7 +26,7 @@ if [ -z "$url" ]; then
   exit 1
 fi
 
-# It takes some more seconds, sometimes half a minute, until the address exists. Whoever opens it before
+# It takes some more seconds, sometimes minutes, until the address exists. Whoever opens it before
 # that can't do so for another minute, as DNS servers remember what does not exist. So only ask the ones
 # that know all addresses.
 host=${url#https://}
@@ -38,7 +38,14 @@ reachable() {
   curl -fs -o /dev/null --max-time 3 --resolve "$host:443:$address" "$url"
 }
 servers=$(dig +short trycloudflare.com NS)
-end=$((SECONDS + 60))
-until [ -z "$servers" ] || reachable || [ $SECONDS -ge $end ]; do sleep 0.2; done
+echo "Waiting until Cloudflare has published the address"
+end=$((SECONDS + 240))
+until [ -z "$servers" ] || reachable; do
+  if [ $SECONDS -ge $end ]; then
+    echo "::warning::Cloudflare has not published the address yet. Wait a few minutes before you open it."
+    break
+  fi
+  sleep 0.2
+done
 # With a password, the URL alone is not enough and the viewer asks for it.
 if [ -z "$VIEWER_PASSWORD" ]; then echo "$url/$token/" > url; else echo "$url/" > url; fi
