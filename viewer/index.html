@@ -1,9 +1,11 @@
 <!DOCTYPE html>
 <html lang="ja">
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-visual">
 <title>Remote Chrome</title>
 <style>
-  body { margin: 0; height: 100vh; display: flex; flex-direction: column; background: #202124; color: #fff; font: 13px sans-serif }
+  html { overflow: hidden; overscroll-behavior: none }
+  body { margin: 0; height: 100dvh; display: flex; flex-direction: column; background: #202124; color: #fff; font: 13px sans-serif }
   button, input, select { border: 0; border-radius: 14px; padding: 6px 12px; background: #3c4043; color: inherit; font: inherit }
   #tabs { display: flex; gap: 4px; padding: 6px 6px 0 }
   .tab { display: flex; flex: 0 1 220px; min-width: 40px; border-radius: 8px 8px 0 0; background: #292a2d }
@@ -17,17 +19,26 @@
     background: #323639; color: #fff; box-shadow: 0 2px 8px #0008; opacity: 0; transition: opacity .3s; pointer-events: none }
   #toast.shown { opacity: 1 }
   #route { align-self: center; white-space: nowrap; color: #9aa0a6 }
-  #view { flex: 1; min-height: 0; position: relative; display: flex; justify-content: center; align-items: flex-start }
-  #screen { max-width: 100%; max-height: 100%; user-select: none }
+  #view { flex: 1; min-height: 0; position: relative; display: flex; justify-content: center; align-items: flex-start; overflow: hidden }
+  #screen { max-width: 100%; max-height: 100%; user-select: none; touch-action: pinch-zoom }
   #message { position: absolute; top: 40%; font-size: 16px; background: #202124; padding: 8px 16px; border-radius: 8px }
   #message:empty { display: none }
-  #keys { position: absolute; width: 1px; height: 1px; opacity: 0; border: 0; padding: 0; resize: none }
+  #keys { position: fixed; top: 0; left: 0; width: 1px; height: 1px; font-size: 16px; opacity: 0; border: 0; padding: 0; resize: none }
+  #options { width: min(80vw, 360px); max-height: 70dvh; padding: 8px; border: 0; border-radius: 12px; background: #323639; color: inherit }
+  #options::backdrop { background: #0008 }
+  #options button { display: block; width: 100%; padding: 12px; background: none; font-size: 16px; text-align: left }
+  #options button[aria-current] { background: #5f6368 }
+  #options button:disabled { opacity: .4 }
+  #keyboard { display: none }
+  @media (pointer: coarse) { #keyboard { display: block } }
+  @media (max-width: 600px) { #size { display: none } }
 </style>
 <div id="tabs"><button type="button" id="new" aria-label="新しいタブ">＋</button></div>
 <form id="bar">
   <button type="button" id="back" aria-label="戻る">←</button>
   <button type="button" id="forward" aria-label="進む">→</button>
   <button type="button" id="reload" aria-label="再読み込み">⟳</button>
+  <button type="button" id="keyboard" aria-label="キーボード">⌨</button>
   <input id="url" aria-label="URL" autocomplete="off" spellcheck="false">
   <span id="route"></span>
   <select id="size" aria-label="画面サイズ">
@@ -36,17 +47,19 @@
     <option>1280x720</option>
   </select>
 </form>
-<div id="view"><textarea id="keys" aria-label="キー入力"></textarea><canvas id="screen" aria-label="Chromeの画面"></canvas><p id="message" role="status"></p></div>
+<div id="view"><textarea id="keys" aria-label="キー入力" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false"></textarea><canvas id="screen" aria-label="Chromeの画面"></canvas><p id="message" role="status"></p></div>
+<dialog id="options"></dialog>
 <div id="toast" role="status"></div>
 <script>
 const $ = id => document.getElementById(id);
 const view = $('view'), canvas = $('screen'), keys = $('keys'), url = $('url');
 const pending = new Map();
 const tabs = new Map(); // targetId -> { info, element, session }
-const MAX_WIDTH = 1920, MAX_HEIGHT = 1080;
+const MAX_WIDTH = 1920, MAX_HEIGHT = 2160, MAX_PIXELS = 1920 * 1080; // Size of the virtual display, and of the video.
+const touch = matchMedia('(pointer: coarse)').matches;
 const BASE = location.href.replace(/^http/, 'ws').replace(/[?#].*/, '');
 const context = canvas.getContext('2d', { alpha: false, desynchronized: true });
-let ws, video, videoTimer, directRetryAt = 0, nextId = 0, active, width, height;
+let ws, video, videoTimer, directRetryAt = 0, nextId = 0, active, width, height, scale = 1;
 
 function call(method, params = {}, sessionId) {
   if (ws.readyState !== WebSocket.OPEN) return Promise.resolve({});
@@ -132,7 +145,7 @@ async function activate(id) {
   call('Target.activateTarget', { targetId: id });
   fillScreen(id);
   resize();
-  (tab.info.url === 'about:blank' ? url : keys).focus();
+  if (tab.info.url === 'about:blank') url.focus(); else focusKeys();
 }
 
 // Pop-up windows open smaller than the captured screen.
@@ -156,11 +169,18 @@ async function closeTab(id) {
 
 function resize() {
   const [w, h] = $('size').value ? $('size').value.split('x').map(Number) : [view.clientWidth, view.clientHeight];
+  // Phones have small pages with several pixels per CSS pixel.
+  const newScale = touch && !$('size').value
+    ? Math.max(1, Math.min(devicePixelRatio, Math.sqrt(MAX_PIXELS / (w * h)), MAX_WIDTH / w, MAX_HEIGHT / h)) : 1;
   // The encoder needs even sizes.
-  const newWidth = Math.max(320, Math.min(MAX_WIDTH, w)) & ~1, newHeight = Math.max(240, Math.min(MAX_HEIGHT, h)) & ~1;
+  const newWidth = Math.max(320, Math.min(MAX_WIDTH, w * newScale)) & ~1;
+  const newHeight = Math.max(240, Math.min(MAX_HEIGHT, MAX_PIXELS / newWidth, h * newScale)) & ~1;
   const changed = newWidth !== width || newHeight !== height;
-  [width, height] = [newWidth, newHeight];
-  send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
+  [width, height, scale] = [newWidth, newHeight, newScale];
+  send('Emulation.setDeviceMetricsOverride', {
+    width: Math.round(width / scale), height: Math.round(height / scale), deviceScaleFactor: scale, scale, mobile: false,
+    dontSetVisibleSize: scale !== 1, // Otherwise the scaled page is cut off at its unscaled size.
+  });
   if (changed || !video) connectVideo();
 }
 
@@ -323,7 +343,7 @@ class VideoLink {
 }
 let resizeTimer;
 new ResizeObserver(() => { clearTimeout(resizeTimer); resizeTimer = setTimeout(resize, 200); }).observe(view);
-$('size').onchange = () => { resize(); keys.focus(); };
+$('size').onchange = () => { resize(); focusKeys(); };
 
 // Chrome does not announce every title change.
 setInterval(async () => {
@@ -359,28 +379,133 @@ function position(e) {
   const r = canvas.getBoundingClientRect();
   return { x: Math.round((e.clientX - r.left) * width / r.width), y: Math.round((e.clientY - r.top) * height / r.height) };
 }
-function mouse(type, e) {
-  video?.send(JSON.stringify({ type, ...position(e), button: e.button, modifiers: modifiers(e) }));
+function mouse(type, e, button = e.button) {
+  video?.send(JSON.stringify({ type, ...position(e), button, modifiers: modifiers(e) }));
 }
+function wheel(e, deltaX, deltaY) {
+  const { x, y } = position(e);
+  send('Input.dispatchMouseEvent', { type: 'mouseWheel', x: x / scale, y: y / scale, modifiers: modifiers(e), deltaX, deltaY });
+}
+// Focusing the text area opens the on-screen keyboard of phones.
+function focusKeys() { if (!touch) keys.focus(); }
+
 canvas.onpointerdown = e => {
+  if (e.pointerType === 'touch') return touchStart(e);
   if (e.button > 2) return;
   e.preventDefault(); keys.focus();
   canvas.setPointerCapture(e.pointerId);
   mouse('down', e);
 };
 canvas.onmousedown = e => e.preventDefault();
-canvas.onpointerup = e => { if (e.button <= 2) mouse('up', e); };
+canvas.onpointerup = e => {
+  if (e.pointerType === 'touch') return touchEnd(e);
+  if (e.button <= 2) mouse('up', e);
+};
 let lastMove = 0;
 canvas.onpointermove = e => {
   if (e.timeStamp - lastMove < 16) return;
+  if (e.pointerType === 'touch') { if (!finger) return; lastMove = e.timeStamp; return touchMove(e); }
   lastMove = e.timeStamp;
   mouse('move', e);
 };
 canvas.oncontextmenu = e => e.preventDefault();
-canvas.addEventListener('wheel', e => {
-  e.preventDefault();
-  send('Input.dispatchMouseEvent', { type: 'mouseWheel', ...position(e), modifiers: modifiers(e), deltaX: e.deltaX, deltaY: e.deltaY });
-}, { passive: false });
+canvas.addEventListener('wheel', e => { e.preventDefault(); wheel(e, e.deltaX, e.deltaY); }, { passive: false });
+
+// Touch: tap to click, swipe to scroll, hold for the context menu. Two fingers zoom the viewer.
+let finger, coasting, lastTap;
+function touchStart(e) {
+  cancelAnimationFrame(coasting);
+  clearTimeout(finger?.hold);
+  if (!e.isPrimary) return void (finger = undefined);
+  finger = { start: e, x: e.clientX, y: e.clientY, time: e.timeStamp, vx: 0, vy: 0 };
+  finger.hold = setTimeout(() => { finger = undefined; click(e, 2); }, 500);
+}
+function touchMove(e) {
+  if (!finger.scrolling) {
+    if (Math.hypot(e.clientX - finger.x, e.clientY - finger.y) < 10) return;
+    finger.scrolling = true;
+    clearTimeout(finger.hold);
+  }
+  const dx = finger.x - e.clientX, dy = finger.y - e.clientY, time = Math.max(1, e.timeStamp - finger.time);
+  wheel(finger.start, dx, dy);
+  Object.assign(finger, { x: e.clientX, y: e.clientY, time: e.timeStamp, vx: dx / time, vy: dy / time });
+}
+function touchEnd(e) {
+  if (!finger) return;
+  const { start, scrolling, hold, time } = finger;
+  let { vx, vy } = finger;
+  finger = undefined;
+  clearTimeout(hold);
+  if (!scrolling) return tap(start);
+  if (e.timeStamp - time > 60) return;
+  let last = performance.now();
+  const coast = now => {
+    const elapsed = now - last;
+    last = now;
+    wheel(start, vx * elapsed, vy * elapsed);
+    const slowdown = Math.exp(-elapsed / 325);
+    vx *= slowdown; vy *= slowdown;
+    if (Math.hypot(vx, vy) > .05) coasting = requestAnimationFrame(coast);
+  };
+  coasting = requestAnimationFrame(coast);
+}
+canvas.onpointercancel = () => { clearTimeout(finger?.hold); finger = undefined; };
+
+function click(e, button) {
+  lastTap = e.clientY;
+  mouse('move', e, button);
+  mouse('down', e, button);
+  mouse('up', e, button);
+}
+// Finds the focused element. Frames of other sites cannot be looked into, the keyboard button covers them.
+const FOCUSED = `let e = document.activeElement;
+  for (let inner; inner = e?.shadowRoot?.activeElement ?? e?.contentDocument?.activeElement;) e = inner;`;
+async function tap(e) {
+  click(e, 0);
+  await new Promise(resolve => setTimeout(resolve, 200));
+  const { result } = await send('Runtime.evaluate', { returnByValue: true, expression: `(() => { ${FOCUSED}
+    if (e?.tagName === 'SELECT' && !e.multiple && e.size < 2)
+      return { selected: e.selectedIndex, options: [...e.options].map(o => ({ text: o.label, disabled: o.disabled || !!o.parentElement.disabled })) };
+    return { editable: !!e && (e.isContentEditable || e.tagName === 'TEXTAREA' ||
+      e.tagName === 'INPUT' && !/^(button|checkbox|color|file|image|radio|range|reset|submit)$/.test(e.type)) };
+  })()` });
+  if (result?.value?.editable) keys.focus(); else document.activeElement?.blur();
+  if (result?.value?.options && scale !== 1) choose(result.value);
+}
+
+// Chrome shows the list of a <select> tiny and in the corner when the page is scaled, so replace it.
+function choose({ selected, options }) {
+  press('Escape', 'Escape', 27);
+  const list = $('options');
+  list.replaceChildren(...options.map(({ text, disabled }, index) => {
+    const button = document.createElement('button');
+    button.textContent = text || '\u00a0';
+    button.disabled = disabled;
+    if (index === selected) button.setAttribute('aria-current', 'true');
+    button.onclick = () => {
+      list.close();
+      send('Runtime.evaluate', { userGesture: true, expression: `(() => { ${FOCUSED}
+        if (e?.tagName !== 'SELECT' || e.selectedIndex === ${index}) return;
+        e.selectedIndex = ${index};
+        for (const type of ['input', 'change']) e.dispatchEvent(new Event(type, { bubbles: true }));
+      })()` });
+    };
+    return button;
+  }));
+  list.showModal();
+  list.querySelector('[aria-current]')?.scrollIntoView({ block: 'center' });
+}
+$('options').onclick = e => { if (e.target === $('options')) $('options').close(); };
+$('keyboard').onpointerdown = e => e.preventDefault();
+$('keyboard').onmousedown = e => e.preventDefault();
+$('keyboard').onclick = () => { if (document.activeElement === keys) keys.blur(); else keys.focus(); };
+
+// The on-screen keyboard covers the page, so move up what was tapped.
+visualViewport.onresize = () => {
+  const visible = visualViewport.height * visualViewport.scale, covered = innerHeight - visible;
+  const shift = touch && covered > 100 && document.activeElement === keys && lastTap ? Math.max(0, Math.min(covered, lastTap + 60 - visible)) : 0;
+  canvas.style.transform = shift ? `translateY(${-shift}px)` : '';
+};
 
 function key(type, e) {
   // Leave IME input and pasting to the textarea.
@@ -395,7 +520,30 @@ function key(type, e) {
 }
 keys.onkeydown = e => key('keyDown', e);
 keys.onkeyup = e => key('keyUp', e);
-keys.addEventListener('compositionend', e => { send('Input.insertText', { text: e.data }); keys.value = ''; });
+// On-screen keyboards and IMEs change the text instead of sending keys. A space stays in
+// front of the cursor, because deleting in an empty field causes no event.
+function resetKeys() { keys.value = ' '; keys.setSelectionRange(1, 1); }
+resetKeys();
+keys.onfocus = resetKeys;
+function press(key, code, keyCode, text) {
+  const event = { key, code, windowsVirtualKeyCode: keyCode };
+  send('Input.dispatchKeyEvent', { type: text ? 'keyDown' : 'rawKeyDown', text, ...event });
+  send('Input.dispatchKeyEvent', { type: 'keyUp', ...event });
+}
+keys.addEventListener('compositionupdate', e => {
+  send('Input.imeSetComposition', { text: e.data, selectionStart: e.data.length, selectionEnd: e.data.length });
+});
+keys.addEventListener('compositionend', e => {
+  if (e.data) send('Input.insertText', { text: e.data });
+  resetKeys();
+});
+keys.oninput = e => {
+  if (e.isComposing || e.inputType === 'insertCompositionText') return;
+  if (e.inputType === 'deleteContentBackward') press('Backspace', 'Backspace', 8);
+  else if (e.inputType === 'insertLineBreak' || e.inputType === 'insertParagraph') press('Enter', 'Enter', 13, '\r');
+  else if (e.data) send('Input.insertText', { text: e.data });
+  resetKeys();
+};
 keys.onpaste = e => { e.preventDefault(); send('Input.insertText', { text: e.clipboardData.getData('text') }); };
 
 $('bar').onsubmit = e => {
@@ -403,7 +551,8 @@ $('bar').onsubmit = e => {
   const u = url.value.trim();
   if (!u) return;
   send('Page.navigate', { url: /^([a-z][a-z0-9+.-]*:\/\/|about:|data:)/i.test(u) ? u : 'https://' + u });
-  keys.focus();
+  url.blur();
+  focusKeys();
 };
 async function go(step) {
   const { currentIndex, entries } = await send('Page.getNavigationHistory');

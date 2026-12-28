@@ -23,7 +23,7 @@ CDP_PORT = int(os.environ.get("CDP_PORT", "9222"))
 TOKEN = os.environ["VIEWER_TOKEN"]
 DISPLAY = os.environ["DISPLAY"]
 FFMPEG = os.environ.get("FFMPEG", "ffmpeg")
-MAX_WIDTH, MAX_HEIGHT, FPS = 1920, 1080, 30
+MAX_WIDTH, MAX_HEIGHT, FPS = 1920, 2160, 30  # Tall enough for phones.
 # Frames sent but not yet shown. Keeps a slow connection from building up delay.
 MAX_UNSHOWN = 20
 RTC_PACKAGES = os.environ.get("RTC_PACKAGES", "")
