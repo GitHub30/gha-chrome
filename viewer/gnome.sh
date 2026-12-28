@@ -3,6 +3,7 @@
 # Usage, after viewer/install.sh gnome: DBUS_SESSION_BUS_ADDRESS=... bash viewer/gnome.sh
 unset DISPLAY
 export GSK_RENDERER=cairo  # Without a GPU, programs open faster than with OpenGL.
+export GIO_USE_NETWORK_MONITOR=netlink  # NetworkManager would tell programs that they are offline.
 export LANG=ja_JP.UTF-8 LANGUAGE=ja XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=ubuntu:GNOME XDG_SESSION_CLASS=user \
   XDG_SESSION_DESKTOP=ubuntu DESKTOP_SESSION=ubuntu GNOME_SHELL_SESSION_MODE=ubuntu XDG_MENU_PREFIX=gnome- \
   XDG_CONFIG_DIRS=/etc/xdg/xdg-ubuntu:/etc/xdg \
@@ -49,5 +50,6 @@ if ! timeout 40 systemctl --user start desktop; then
   journalctl --user -n 40 --no-pager
   exit 1
 fi
+sudo systemctl start --no-block NetworkManager
 # Chrome opens faster once its files were read.
 cat /opt/google/chrome/{chrome,*.pak,icudtl.dat,locales/ja.pak} > /dev/null 2>&1 &
