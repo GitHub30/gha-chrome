@@ -17,6 +17,7 @@ jobs:
     timeout-minutes: 14
     env:
       DISPLAY: ":99"
+      XDG_RUNTIME_DIR: /run/user/1001
     steps:
       - uses: actions/checkout@v5
         with:
@@ -39,6 +40,12 @@ jobs:
         background: true
         continue-on-error: true
         run: bash viewer/webrtc.sh
+      - name: Install sound
+        id: sound
+        background: true
+        env:
+          DBUS_SESSION_BUS_ADDRESS: unix:path=/run/user/1001/bus
+        run: bash viewer/install.sh sound && bash viewer/audio.sh
       - name: Wait for the fonts, programs only see those that are complete when they start
         wait: fonts
       - name: Start Chrome

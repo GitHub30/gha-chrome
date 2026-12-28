@@ -2,7 +2,7 @@
 # Starts the viewer and a Cloudflare Quick Tunnel to it, and writes the resulting URL to $RUNNER_TEMP/url.
 # Usage: DISPLAY=:99 [VIEWER_PASSWORD=...] bash viewer/tunnel.sh
 token=${VIEWER_PASSWORD:-$(openssl rand -hex 16)}
-FFMPEG=$RUNNER_TEMP/ffmpeg RTC_PACKAGES=$RUNNER_TEMP/rtc VIEWER_TOKEN=$token \
+FFMPEG=$RUNNER_TEMP/ffmpeg RTC_PACKAGES=$RUNNER_TEMP/rtc SOUND=$RUNNER_TEMP/sound VIEWER_TOKEN=$token \
   setsid nohup python3 "$GITHUB_WORKSPACE/viewer/server.py" > "$RUNNER_TEMP/viewer.log" 2>&1 &
 cd "$RUNNER_TEMP" || exit
 curl -fsSL --max-time 20 --retry 3 --retry-all-errors -o cloudflared \

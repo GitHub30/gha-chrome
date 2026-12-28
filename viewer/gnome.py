@@ -31,6 +31,9 @@ class Gnome:
                 await asyncio.to_thread(self.connect)
             except Exception:  # Not even the packages are there at first.
                 await asyncio.sleep(0.3)
+        # Programs only learn with the first key that there is a keyboard, and miss that one.
+        self.fake(SHIFT, True)
+        self.fake(SHIFT, False)
         print("GNOME: connected", file=sys.stderr, flush=True)
 
     # D-Bus
@@ -102,6 +105,13 @@ class Gnome:
         )  # fmt: skip
         os.close(output)
         await asyncio.to_thread(self.apply_scale)
+
+    async def set_mouse(self, mouse):
+        """With a mouse, the dock only shows while the pointer is at the left edge."""
+        try:
+            await self.text("Mouse", "(b)", mouse)
+        except RuntimeError as error:  # The extension is not needed for anything else here.
+            print("GNOME:", repr(error), file=sys.stderr, flush=True)
 
     def apply_scale(self):
         config, path = MUTTER + "DisplayConfig", "/org/gnome/Mutter/DisplayConfig"

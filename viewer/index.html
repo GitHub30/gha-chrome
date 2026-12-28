@@ -22,7 +22,8 @@
     border-radius: 8px; background: #323639; color: #fff; box-shadow: 0 2px 8px #0008 }
   #keyboard { display: none }
   @media (pointer: coarse) { #keyboard { display: block } }
-  @media (max-width: 600px) { #size { display: none } }
+  @media (max-width: 600px) { #size, .label { display: none } }
+  #microphone.on { background: #c5221f }
   /* In full screen, the bar only covers the picture while it is open. */
   #handle { display: none }
   :fullscreen #view { align-items: center }
@@ -41,8 +42,10 @@
     <option>1920x1080</option>
     <option>1280x720</option>
   </select>
-  <button type="button" id="keyboard" aria-label="キーボード">⌨ キーボード</button>
-  <button type="button" id="fullscreen" hidden>⛶ 全画面</button>
+  <button type="button" id="keyboard" aria-label="キーボード">⌨<span class="label"> キーボード</span></button>
+  <button type="button" id="sound" aria-label="音声をミュート" title="音声">🔊</button>
+  <button type="button" id="microphone" aria-label="マイク" aria-pressed="false" title="マイク">🎤<span class="label"> マイク</span></button>
+  <button type="button" id="fullscreen" aria-label="全画面" hidden>⛶<span class="label"> 全画面</span></button>
 </div>
 <button type="button" id="handle" aria-label="操作バーを開閉">▲</button>
 <div id="toast" role="status"></div>
@@ -51,6 +54,7 @@ const $ = id => document.getElementById(id);
 const view = $('view'), canvas = $('screen'), keys = $('keys');
 const MIN_WIDTH = 500, MAX_WIDTH = 1920, MAX_HEIGHT = 2160; // Size of the virtual display.
 const touch = matchMedia('(pointer: coarse)').matches;
+const hasMouse = matchMedia('(any-hover: hover) and (any-pointer: fine)').matches;
 const MAX_PIXELS = 1920 * (touch ? 1080 : 1200); // What the encoder keeps up with.
 const BASE = location.href.replace(/^http/, 'ws').replace(/[?#].*/, '');
 const context = canvas.getContext('2d', { alpha: false, desynchronized: true });
@@ -97,6 +101,9 @@ let toastTimer, announced;
 function announce(route, text) {
   if (route === announced) return;
   announced = route;
+  toast(text);
+}
+function toast(text) {
   $('toast').textContent = text;
   $('toast').classList.add('shown');
   clearTimeout(toastTimer);
@@ -116,7 +123,7 @@ class VideoLink {
       error: e => { console.error(e); this.close(); },
     });
     this.decoder.configure({ codec: 'av01.0.08M.08', optimizeForLatency: true });
-    this.socket = new WebSocket(`${BASE}video?width=${width}&height=${height}&scale=${scale}`);
+    this.socket = new WebSocket(`${BASE}video?width=${width}&height=${height}&scale=${scale}&mouse=${+hasMouse}`);
     this.socket.binaryType = 'arraybuffer';
     this.socket.onopen = () => this.tryDirectly(Math.max(0, directRetryAt - Date.now()));
     this.socket.onmessage = ({ data }) => {
@@ -169,6 +176,10 @@ class VideoLink {
     const frames = peer.createDataChannel('video');
     frames.binaryType = 'arraybuffer';
     frames.onmessage = ({ data }) => this.receive(data);
+    // Sound that is late is of no use.
+    this.sound = peer.createDataChannel('sound', { maxRetransmits: 0 });
+    this.sound.binaryType = 'arraybuffer';
+    this.sound.onmessage = ({ data }) => speaker.play(data);
     this.input = peer.createDataChannel('input');
     this.input.onopen = () => { this.moved = true; this.delays = []; this.ping(); this.announceDirect(peer); };
     this.input.onmessage = ({ data }) => this.answered(JSON.parse(data).pong);
@@ -219,6 +230,7 @@ class VideoLink {
 
   receive(data) {
     const head = new DataView(data), number = head.getUint32(0), last = head.getUint8(4);
+    if (number === 0xFFFFFFFF) return speaker.play(new Uint8Array(data, 5));
     const parts = this.parts.get(number) ?? [];
     parts.push(new Uint8Array(data, 5));
     if (!last) return void this.parts.set(number, parts);
@@ -261,6 +273,12 @@ class VideoLink {
     else if (this.socket.readyState === WebSocket.OPEN) this.socket.send(data);
   }
 
+  sendSound(samples) {
+    if (this.direct() && this.sound.readyState === 'open') this.sound.send(samples);
+    // Don't let it pile up on a slow connection.
+    else if (this.socket.readyState === WebSocket.OPEN && this.socket.bufferedAmount < 20000) this.socket.send(samples);
+  }
+
   close() {
     clearTimeout(this.retryTimer);
     clearInterval(this.pinging);
@@ -269,6 +287,122 @@ class VideoLink {
     if (this.decoder.state !== 'closed') this.decoder.close();
   }
 }
+
+const WORKLET = URL.createObjectURL(new Blob([`
+  // Plays the sound that arrived. Keeps a little of it back, as it does not arrive evenly.
+  registerProcessor('speaker', class extends AudioWorkletProcessor {
+    constructor() {
+      super();
+      this.chunks = []; this.position = 0; this.waiting = 0; this.playing = false;
+      this.port.onmessage = ({ data }) => {
+        this.chunks.push(data); this.waiting += data[0].length;
+        if (this.waiting > sampleRate * .3) while (this.waiting > sampleRate * .08) this.drop();
+      };
+    }
+    drop() { this.waiting -= this.chunks.shift()[0].length - this.position; this.position = 0; }
+    process(_, [output]) {
+      if (!this.playing && this.waiting < sampleRate * .08) return true;
+      this.playing = true;
+      for (let i = 0; i < output[0].length; i++) {
+        if (!this.chunks.length) { this.playing = false; break; }
+        output.forEach((channel, c) => { channel[i] = this.chunks[0][c][this.position]; });
+        this.position++; this.waiting--;
+        if (this.position === this.chunks[0][0].length) { this.chunks.shift(); this.position = 0; }
+      }
+      return true;
+    }
+  });
+  registerProcessor('microphone', class extends AudioWorkletProcessor {
+    constructor() { super(); this.samples = new Int16Array(480); this.count = 0; }
+    process([[input]]) {
+      for (const sample of input ?? []) {
+        this.samples[this.count++] = Math.max(-1, Math.min(1, sample)) * 32767;
+        if (this.count === 480) { this.port.postMessage(this.samples.slice()); this.count = 0; }
+      }
+      return true;
+    }
+  });
+`], { type: 'text/javascript' }));
+
+const speaker = {
+  muted: false,
+  // Browsers only allow sound once the page was clicked or a key was pressed.
+  async start() {
+    if (this.context) return void (this.context.state === 'suspended' && this.context.resume());
+    if (!window.AudioDecoder) return;
+    this.context = new AudioContext({ sampleRate: 48000, latencyHint: 'interactive' });
+    await this.context.audioWorklet.addModule(WORKLET);
+    this.node = new AudioWorkletNode(this.context, 'speaker', { numberOfInputs: 0, outputChannelCount: [2] });
+    this.node.connect(this.context.destination);
+  },
+  play(packet) {
+    if (this.muted || this.context?.state !== 'running' || !this.node) return;
+    if (this.decoder?.state !== 'configured') {
+      this.decoder = new AudioDecoder({
+        output: sound => {
+          const channels = [0, 1].map(planeIndex => {
+            const samples = new Float32Array(sound.numberOfFrames);
+            sound.copyTo(samples, { planeIndex, format: 'f32-planar' });
+            return samples;
+          });
+          sound.close();
+          this.node.port.postMessage(channels, channels.map(samples => samples.buffer));
+        },
+        error: e => console.error(e),
+      });
+      this.decoder.configure({ codec: 'opus', sampleRate: 48000, numberOfChannels: 2 });
+      this.time = 0;
+    }
+    this.decoder.decode(new EncodedAudioChunk({ type: 'key', timestamp: this.time += 20000, data: packet }));
+  },
+};
+for (const type of ['pointerup', 'keydown']) addEventListener(type, () => speaker.start(), true);
+$('sound').onclick = () => {
+  speaker.muted = !speaker.muted;
+  $('sound').textContent = speaker.muted ? '🔇' : '🔊';
+  $('sound').ariaLabel = speaker.muted ? '音声のミュートを解除' : '音声をミュート';
+  focusKeys();
+};
+
+const microphone = {
+  async start() {
+    this.stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+    this.stream.getTracks()[0].onended = () => this.stop(); // Unplugged, or no longer allowed.
+    this.context = new AudioContext({ sampleRate: 24000 });
+    await this.context.audioWorklet.addModule(WORKLET);
+    const node = new AudioWorkletNode(this.context, 'microphone', { numberOfOutputs: 0, channelCount: 1, channelCountMode: 'explicit' });
+    node.port.onmessage = ({ data }) => video?.sendSound(data);
+    this.context.createMediaStreamSource(this.stream).connect(node);
+  },
+  stop() {
+    this.stream?.getTracks().forEach(track => track.stop());
+    this.context?.close();
+    this.stream = this.context = undefined;
+    this.show();
+  },
+  show() {
+    $('microphone').classList.toggle('on', !!this.stream);
+    $('microphone').ariaPressed = !!this.stream;
+  },
+};
+$('microphone').onclick = async () => {
+  $('microphone').disabled = true;
+  if (microphone.stream) microphone.stop();
+  else {
+    try {
+      await microphone.start();
+      toast('マイクをオンにしました。もう一度押すとオフになります。');
+    } catch (e) {
+      microphone.stop();
+      toast(e.name === 'NotAllowedError' ? 'マイクが許可されていません。アドレスバーの左のアイコンから許可してください。'
+        : e.name === 'NotFoundError' ? 'マイクが見つかりません。' : `マイクを使えません: ${e.message}`);
+    }
+  }
+  microphone.show();
+  $('microphone').disabled = false;
+  focusKeys();
+};
+
 let resizeTimer;
 new ResizeObserver(() => { layout(); if (video) { clearTimeout(resizeTimer); resizeTimer = setTimeout(resize, 200); } }).observe(view);
 $('size').onchange = () => { layout(); resize(); focusKeys(); };
@@ -284,7 +418,7 @@ function position(e) {
   const r = canvas.getBoundingClientRect();
   return { x: Math.round((e.clientX - r.left) * width / r.width), y: Math.round((e.clientY - r.top) * height / r.height) };
 }
-function mouse(type, e, button = e.button) { send({ type, ...position(e), button }); }
+function mouse(type, e, button = e.button) { clearTimeout(moveTimer); send({ type, ...position(e), button }); }
 function wheel(e, dx, dy) { send({ type: 'wheel', ...position(e), dx, dy }); }
 // Focusing the text area opens the on-screen keyboard of phones.
 function focusKeys() { if (!touch) keys.focus(); }
@@ -302,13 +436,20 @@ canvas.onpointerup = e => {
   if (e.pointerType === 'touch') return touchEnd(e);
   if (e.button <= 2) mouse('up', e);
 };
-let lastMove = 0;
+let lastMove = 0, moveTimer;
 canvas.onpointermove = e => {
-  if (e.timeStamp - lastMove < 16) return;
+  clearTimeout(moveTimer);
+  if (e.timeStamp - lastMove < 16) {
+    // Where the mouse stops matters, as at the edge that shows GNOME's dock.
+    if (e.pointerType !== 'touch') moveTimer = setTimeout(() => mouse('move', e), 16);
+    return;
+  }
   if (e.pointerType === 'touch') { if (!finger) return; lastMove = e.timeStamp; return touchMove(e); }
   lastMove = e.timeStamp;
   mouse('move', e);
 };
+// The last movement before leaving is often some way from the edge, where hidden docks and bars wait.
+canvas.onpointerleave = e => { if (e.pointerType === 'mouse' && !e.buttons) mouse('move', e); };
 canvas.oncontextmenu = e => e.preventDefault();
 canvas.addEventListener('wheel', e => { e.preventDefault(); wheel(e, e.deltaX, e.deltaY); }, { passive: false });
 
@@ -376,7 +517,9 @@ $('fullscreen').onclick = async () => {
   navigator.keyboard?.lock?.().catch(() => {});
 };
 document.onfullscreenchange = () => {
-  $('fullscreen').textContent = document.fullscreenElement ? '⛶ 全画面を終了' : '⛶ 全画面';
+  const label = document.fullscreenElement ? '全画面を終了' : '全画面';
+  $('fullscreen').lastElementChild.textContent = ` ${label}`;
+  $('fullscreen').ariaLabel = label;
   openBar(false);
   focusKeys();
 };

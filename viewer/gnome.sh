@@ -1,6 +1,6 @@
 #!/bin/bash
 # Starts Ubuntu's GNOME without a screen. viewer/gnome.py then adds a virtual one of the viewer's size.
-# Usage, after viewer/gnome-install.sh: DBUS_SESSION_BUS_ADDRESS=... bash viewer/gnome.sh
+# Usage, after viewer/install.sh gnome: DBUS_SESSION_BUS_ADDRESS=... bash viewer/gnome.sh
 unset DISPLAY
 export GSK_RENDERER=cairo  # Without a GPU, programs open faster than with OpenGL.
 export LANG=ja_JP.UTF-8 LANGUAGE=ja XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=ubuntu:GNOME XDG_SESSION_CLASS=user \
@@ -8,7 +8,8 @@ export LANG=ja_JP.UTF-8 LANGUAGE=ja XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP
   XDG_CONFIG_DIRS=/etc/xdg/xdg-ubuntu:/etc/xdg \
   XDG_DATA_DIRS=/usr/share/ubuntu:/usr/share/gnome:/usr/local/share:/usr/share
 extensions=~/.local/share/gnome-shell/extensions
-mkdir -p "$extensions" ~/.local/share/applications ~/.config/systemd/user
+mkdir -p "$extensions" ~/.local/share/{applications,gnome-shell} ~/.config/systemd/user
+touch ~/.local/share/gnome-shell/lock-warning-shown  # GNOME would show that it can't lock the screen.
 cp -r "$GITHUB_WORKSPACE/viewer/gnome-extension" "$extensions/viewer@gha-chrome"
 cd ~ || exit
 xdg-user-dirs-update
@@ -17,6 +18,8 @@ while read -r schema key value; do gsettings set "$schema" "$key" "$value"; done
 org.gnome.shell favorite-apps ['google-chrome.desktop','org.gnome.Nautilus.desktop','org.gnome.Ptyxis.desktop','org.gnome.TextEditor.desktop','org.gnome.Settings.desktop']
 org.gnome.shell enabled-extensions ['viewer@gha-chrome']
 org.gnome.shell disable-extension-version-validation true
+org.gnome.shell.extensions.dash-to-dock require-pressure-to-show false
+org.gnome.shell.extensions.dash-to-dock show-delay 0.1
 org.gnome.desktop.interface enable-animations false
 org.gnome.desktop.session idle-delay 0
 org.gnome.desktop.lockdown disable-lock-screen true
@@ -41,7 +44,7 @@ StandardError=inherit
 EOF
 systemctl --user daemon-reload
 dbus-update-activation-environment --systemd --all
-systemctl --user start pipewire wireplumber
+bash "$GITHUB_WORKSPACE/viewer/audio.sh"
 if ! timeout 40 systemctl --user start desktop; then
   echo "GNOME did not start"
   tail -20 "$RUNNER_TEMP/gnome.log"
