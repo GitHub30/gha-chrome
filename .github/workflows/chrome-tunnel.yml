@@ -28,7 +28,7 @@ jobs:
           token=${VIEWER_PASSWORD:-$(openssl rand -hex 16)}
           # With a password, the URL alone is not enough and the viewer asks for it.
           if [ -z "$VIEWER_PASSWORD" ]; then echo "$token/" > "$RUNNER_TEMP/path"; else : > "$RUNNER_TEMP/path"; fi
-          FFMPEG=$RUNNER_TEMP/ffmpeg VIEWER_TOKEN=$token setsid nohup python3 viewer/server.py > "$RUNNER_TEMP/viewer.log" 2>&1 &
+          FFMPEG=$RUNNER_TEMP/ffmpeg RTC_PACKAGES=$RUNNER_TEMP/rtc VIEWER_TOKEN=$token setsid nohup python3 viewer/server.py > "$RUNNER_TEMP/viewer.log" 2>&1 &
           cat > "$RUNNER_TEMP/tunnel.sh" <<'EOF'
           curl -fsSL --max-time 20 --retry 3 --retry-all-errors -o cloudflared https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64
           chmod +x cloudflared
@@ -60,6 +60,15 @@ jobs:
           mv ffmpeg.part ffmpeg
           EOF
           setsid nohup bash ffmpeg.sh > ffmpeg.log 2>&1 &
+          # For the direct WebRTC connection. Nothing waits for it, the viewer starts on the tunnel.
+          cat > rtc.sh <<'EOF'
+          set -e
+          python3 -m pip install --quiet --disable-pip-version-check --no-deps --only-binary :all: --require-hashes \
+            -r "$GITHUB_WORKSPACE/viewer/requirements.txt" --target rtc.part
+          PYTHONPATH=rtc.part python3 -c "import aiortc"
+          mv rtc.part rtc
+          EOF
+          setsid nohup bash rtc.sh > rtc.log 2>&1 &
       - name: Start Chrome
         run: |
           # The viewer controls Chrome completely, so keep it away from the runner's files.
