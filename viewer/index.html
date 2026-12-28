@@ -24,12 +24,16 @@
   @media (pointer: coarse) { #keyboard { display: block } }
   @media (max-width: 600px) { #size, .label { display: none } }
   #microphone.on { background: #c5221f }
-  /* In full screen, the bar only covers the picture while it is open. */
+  /* With a mouse, the bar only shows while that is at the left edge. It leaves GNOME's dock free. */
+  .mouse #bar { position: fixed; left: 80px; bottom: 10px; z-index: 2; border-radius: 18px; padding: 5px 10px; background: #202124e6;
+    box-shadow: 0 2px 8px #0008; visibility: hidden }
+  .mouse #bar.open { visibility: visible }
+  /* With touch, it is always there. In full screen, it only covers the picture while it is open. */
   #handle { display: none }
   :fullscreen #view { align-items: center }
-  :fullscreen #bar { position: fixed; bottom: 0; left: 0; right: 0; background: #202124e6; visibility: hidden }
-  :fullscreen #bar.open { visibility: visible }
-  :fullscreen #handle { display: block; position: fixed; bottom: 0; left: 50%; transform: translateX(-50%); width: 72px; height: 18px;
+  :fullscreen:not(.mouse) #bar { position: fixed; bottom: 0; left: 0; right: 0; background: #202124e6; visibility: hidden }
+  :fullscreen:not(.mouse) #bar.open { visibility: visible }
+  :fullscreen:not(.mouse) #handle { display: block; position: fixed; bottom: 0; left: 50%; transform: translateX(-50%); width: 72px; height: 18px;
     padding: 0; border-radius: 8px 8px 0 0; font-size: 10px; opacity: .5 }
   :fullscreen #bar.open + #handle { bottom: 33px }
 </style>
@@ -55,9 +59,11 @@ const view = $('view'), canvas = $('screen'), keys = $('keys');
 const MIN_WIDTH = 500, MAX_WIDTH = 1920, MAX_HEIGHT = 2160; // Size of the virtual display.
 const touch = matchMedia('(pointer: coarse)').matches;
 const hasMouse = matchMedia('(any-hover: hover) and (any-pointer: fine)').matches;
+document.documentElement.classList.toggle('mouse', hasMouse);
 const MAX_PIXELS = 1920 * (touch ? 1080 : 1200); // What the encoder keeps up with.
 const BASE = location.href.replace(/^http/, 'ws').replace(/[?#].*/, '');
 const context = canvas.getContext('2d', { alpha: false, desynchronized: true });
+let shownOnce = false;
 let video, videoTimer, directRetryAt = 0, width, height, scale;
 
 function resize() {
@@ -123,7 +129,7 @@ class VideoLink {
       error: e => { console.error(e); this.close(); },
     });
     this.decoder.configure({ codec: 'av01.0.08M.08', optimizeForLatency: true });
-    this.socket = new WebSocket(`${BASE}video?width=${width}&height=${height}&scale=${scale}&mouse=${+hasMouse}`);
+    this.socket = new WebSocket(`${BASE}video?width=${width}&height=${height}&scale=${scale}`);
     this.socket.binaryType = 'arraybuffer';
     this.socket.onopen = () => this.tryDirectly(Math.max(0, directRetryAt - Date.now()));
     this.socket.onmessage = ({ data }) => {
@@ -133,6 +139,7 @@ class VideoLink {
       if (windows !== undefined) {
         // The first one comes once the server is done preparing, which should not count as delay.
         if (!this.pinging) { this.pinging = setInterval(() => this.ping(), 2000); this.ping(); }
+        if ($('close').hidden && windows > 1) peek();
         return void ($('close').hidden = windows < 2);
       }
       if (editable !== undefined) return editable ? keys.focus() : keys.blur();
@@ -262,6 +269,7 @@ class VideoLink {
       }
       context.drawImage(frame, 0, 0);
       $('message').textContent = '';
+      if (!shownOnce) { shownOnce = true; peek(); } // So that one knows about the bar.
     }
     frame.close();
     // Tells the server that it may send another frame.
@@ -424,7 +432,7 @@ function wheel(e, dx, dy) { send({ type: 'wheel', ...position(e), dx, dy }); }
 function focusKeys() { if (!touch) keys.focus(); }
 
 canvas.onpointerdown = e => {
-  openBar(false);
+  if (!hasMouse) openBar(false);
   if (e.pointerType === 'touch') return touchStart(e);
   if (e.button > 2) return;
   e.preventDefault(); keys.focus();
@@ -440,7 +448,7 @@ let lastMove = 0, moveTimer;
 canvas.onpointermove = e => {
   clearTimeout(moveTimer);
   if (e.timeStamp - lastMove < 16) {
-    // Where the mouse stops matters, as at the edge that shows GNOME's dock.
+    // Where the mouse stops matters, as at an edge that shows something.
     if (e.pointerType !== 'touch') moveTimer = setTimeout(() => mouse('move', e), 16);
     return;
   }
@@ -448,7 +456,7 @@ canvas.onpointermove = e => {
   lastMove = e.timeStamp;
   mouse('move', e);
 };
-// The last movement before leaving is often some way from the edge, where hidden docks and bars wait.
+// The last movement before leaving is often some way from the edge, where hidden bars wait.
 canvas.onpointerleave = e => { if (e.pointerType === 'mouse' && !e.buttons) mouse('move', e); };
 canvas.oncontextmenu = e => e.preventDefault();
 canvas.addEventListener('wheel', e => { e.preventDefault(); wheel(e, e.deltaX, e.deltaY); }, { passive: false });
@@ -520,12 +528,30 @@ document.onfullscreenchange = () => {
   const label = document.fullscreenElement ? '全画面を終了' : '全画面';
   $('fullscreen').lastElementChild.textContent = ` ${label}`;
   $('fullscreen').ariaLabel = label;
-  openBar(false);
+  if (hasMouse) peek();
+  else openBar(false);
   focusKeys();
 };
 function openBar(open) {
   $('bar').classList.toggle('open', open);
   $('handle').textContent = open ? '▼' : '▲';
+}
+let barTimer;
+// Shows the bar for a while, so that one can get to it. It stays while it is in use.
+function peek(time = 4000) {
+  if (!hasMouse) return;
+  openBar(true);
+  clearTimeout(barTimer);
+  barTimer = setTimeout(() => {
+    if ($('bar').matches(':hover') || document.activeElement === $('size')) peek(500);
+    else openBar(false);
+  }, time);
+}
+// Moving fast, the mouse may leave the page without having been at the edge.
+for (const type of ['pointermove', 'pointerout']) {
+  addEventListener(type, e => {
+    if (e.pointerType === 'mouse' && !e.buttons && e.clientX <= 2 && (type === 'pointermove' || !e.relatedTarget)) peek(1200);
+  }, true);
 }
 // Keep the focus, and with it the on-screen keyboard.
 $('handle').onpointerdown = $('handle').onmousedown = e => e.preventDefault();

@@ -106,13 +106,6 @@ class Gnome:
         os.close(output)
         await asyncio.to_thread(self.apply_scale)
 
-    async def set_mouse(self, mouse):
-        """With a mouse, the dock only shows while the pointer is at the left edge."""
-        try:
-            await self.text("Mouse", "(b)", mouse)
-        except RuntimeError as error:  # The extension is not needed for anything else here.
-            print("GNOME:", repr(error), file=sys.stderr, flush=True)
-
     def apply_scale(self):
         config, path = MUTTER + "DisplayConfig", "/org/gnome/Mutter/DisplayConfig"
         for _ in range(50):

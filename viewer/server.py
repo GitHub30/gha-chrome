@@ -474,8 +474,6 @@ async def video(headers, query, reader, writer):
         await display.set_work_area(width, height)
     await browser.resize(width, height, scale)
     frames = browser.frames if GNOME else None
-    if GNOME:
-        await browser.set_mouse(size.get("mouse") == ["1"])
     encoder = await asyncio.create_subprocess_exec(*encoder_command(width, height), stdin=frames, stdout=asyncio.subprocess.PIPE)
     unshown = asyncio.Semaphore(MAX_UNSHOWN)
     answer = lambda message: writer.write(ws_frame(1, json.dumps(message).encode()))

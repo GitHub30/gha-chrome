@@ -18,8 +18,6 @@ while read -r schema key value; do gsettings set "$schema" "$key" "$value"; done
 org.gnome.shell favorite-apps ['google-chrome.desktop','org.gnome.Nautilus.desktop','org.gnome.Ptyxis.desktop','org.gnome.TextEditor.desktop','org.gnome.Settings.desktop']
 org.gnome.shell enabled-extensions ['viewer@gha-chrome']
 org.gnome.shell disable-extension-version-validation true
-org.gnome.shell.extensions.dash-to-dock require-pressure-to-show false
-org.gnome.shell.extensions.dash-to-dock show-delay 0.1
 org.gnome.desktop.interface enable-animations false
 org.gnome.desktop.session idle-delay 0
 org.gnome.desktop.lockdown disable-lock-screen true

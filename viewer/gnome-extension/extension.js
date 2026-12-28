@@ -8,7 +8,6 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 const INTERFACE = `<node><interface name="viewer.Text">
   <method name="Commit"><arg type="s" direction="in"/><arg type="b" direction="out"/></method>
   <method name="Copy"><arg type="s" direction="in"/></method>
-  <method name="Mouse"><arg type="b" direction="in"/></method>
   <method name="Editable"><arg type="b" direction="out"/></method>
 </interface></node>`;
 
@@ -45,21 +44,10 @@ export default class Viewer {
     return Main.layoutManager.primaryMonitor?.width < 700;
   }
 
-  // With a mouse, the dock only shows at the left edge. A finger can't point there, so then it stays,
-  // except on phones: beside it, they have no room for Chrome. There it shows while no window needs its place.
-  placeDock() {
-    this.dock.set_boolean('dock-fixed', !this.mouse && !this.isPhone());
-    this.dock.set_boolean('intellihide', !this.mouse);
-  }
-
-  Mouse(mouse) {
-    this.mouse = mouse;
-    this.placeDock();
-  }
-
   fit() {
     if (this.fitting) GLib.Source.remove(this.fitting);
-    this.placeDock();
+    // Beside the dock, a phone has no room for Chrome. It still shows when no window needs its place, and in the overview.
+    this.dock.set_boolean('dock-fixed', !this.isPhone());
     // GNOME first moves the windows itself.
     this.fitting = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 300, () => {
       this.fitting = 0;
