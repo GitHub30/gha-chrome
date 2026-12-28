@@ -18,6 +18,7 @@ import json
 import math
 import os
 import pathlib
+import shutil
 import struct
 import sys
 import urllib.parse
@@ -108,6 +109,9 @@ class Browser:
         self.width, self.height, self.scale = MAX_WIDTH, MAX_HEIGHT, 1
         self.writer, self.pages, self.replies, self.ids = None, {}, {}, itertools.count(1)
         self.windows, self.on_windows = {}, lambda: None  # Target -> window
+
+    def ready(self):
+        return bool(self.pages)
 
     async def run(self):
         while True:  # Closing the last tab quits Chrome, which is then started again.
@@ -462,6 +466,11 @@ async def video(headers, query, reader, writer):
         current_video.write(ws_frame(8, struct.pack(">H", 4001)))
         current_video.close()
     current_video = writer
+    # The page can be opened while the programs are still being installed.
+    while not (browser.ready() and shutil.which(FFMPEG)):
+        await asyncio.sleep(0.1)
+        if current_video is not writer or reader.at_eof():
+            return
 
     if GNOME:
         display = browser

@@ -24,6 +24,9 @@ class Gnome:
         self.held, self.buttons, self.shift_sent = set(), set(), False
         self.session = self.stream = self.node = self.capture = self.frames = None
 
+    def ready(self):
+        return bool(self.session)
+
     async def run(self):
         """Connects as soon as GNOME is installed and running."""
         while not self.session:
@@ -92,8 +95,6 @@ class Gnome:
     async def resize(self, width, height, scale):
         """Starts the capture. Its raw frames can be read from self.frames."""
         self.width, self.height, self.scale = width, height, scale
-        while not self.session:
-            await asyncio.sleep(0.1)
         await self.stop()
         self.frames, output = os.pipe()
         self.capture = await asyncio.create_subprocess_exec(

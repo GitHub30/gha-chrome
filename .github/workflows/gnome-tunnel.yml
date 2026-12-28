@@ -32,27 +32,28 @@ jobs:
         id: ffmpeg
         background: true
         run: bash viewer/ffmpeg.sh
-      - name: Download fonts
-        id: fonts
-        background: true
-        run: bash viewer/fonts.sh
       - name: Install WebRTC packages
         background: true
         continue-on-error: true
         run: bash viewer/webrtc.sh
-      - name: Install GNOME
-        run: bash viewer/install.sh gnome
-      - name: Wait for the fonts, programs only see those that are complete when they start
-        wait: fonts
-      - name: Start GNOME
-        run: bash viewer/gnome.sh
-      - name: Wait for the tunnel and ffmpeg
-        wait: [tunnel, ffmpeg]
+      - name: Install and start GNOME
+        id: gnome
+        background: true
+        run: |
+          # Programs only see the fonts that are complete when they start.
+          bash viewer/fonts.sh &
+          bash viewer/install.sh gnome
+          wait $!
+          bash viewer/gnome.sh
+      - name: Wait for the tunnel
+        wait: tunnel
       - name: Open this URL
         run: |
           url=$(cat "$RUNNER_TEMP/url")
           echo "$url"
           echo "::notice title=GNOME::$url"
           echo "[$url]($url)" >> "$GITHUB_STEP_SUMMARY"
+      - name: Wait for GNOME, the page shows it as soon as it runs
+        wait: [gnome, ffmpeg]
       - name: Keep tunnel open for 10 minutes (cancel the run to close it)
         run: sleep 600
