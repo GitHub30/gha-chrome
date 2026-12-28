@@ -4,6 +4,7 @@ Usage: DISPLAY=:99 VIEWER_TOKEN=<secret> FFMPEG=<path> python3 server.py
 Everything but the password form at / is under /<secret>/. Needs the standard library and
 an ffmpeg with libaom. With the packages of requirements.txt in $RTC_PACKAGES, video and
 input also move from the tunnel to a direct WebRTC connection where the network allows it.
+Shows Chrome, or with GNOME=1 a GNOME desktop.
 """
 import asyncio
 import base64
@@ -19,6 +20,7 @@ import sys
 import urllib.parse
 import urllib.request
 
+import gnome
 import x11
 
 PORT = int(os.environ.get("VIEWER_PORT", "6080"))
@@ -32,7 +34,10 @@ MAX_UNSHOWN = 20
 RTC_PACKAGES = os.environ.get("RTC_PACKAGES", "")
 STUN_SERVERS = ["stun:stun.cloudflare.com:3478", "stun:stun.l.google.com:19302"]
 CHUNK = 16 * 1024  # Largest message that every WebRTC implementation accepts.
+GNOME = bool(os.environ.get("GNOME"))
 PAGE = pathlib.Path(__file__).with_name("index.html").read_bytes()
+if GNOME:
+    PAGE = PAGE.replace(b"Remote Chrome", b"Remote GNOME")
 LOGIN = b"""<!DOCTYPE html><meta charset="utf-8"><title>Remote Chrome</title>
 <form onsubmit="location.href = '/' + encodeURIComponent(p.value) + '/'; return false">
 <label>Password <input id="p" type="password" autofocus required></label> <button>Open</button></form>"""
@@ -282,6 +287,8 @@ class Input:
 
     async def on_probe(self, event):
         """Tells whether what has the focus takes text. Outside of the page that is the address bar."""
+        if GNOME:  # Unknown there, so leave the keyboard as it is.
+            return
         page = await self.browser.probe()
         self.answer({"editable": not page or not page["focused"] or page["editable"]})
 
@@ -359,7 +366,7 @@ def background(work):
     task.add_done_callback(background_tasks.discard)
 
 
-browser = Browser()
+browser = gnome.Gnome() if GNOME else Browser()
 display = None
 current_video = None  # Only one viewer can choose the screen size, so the latest one wins.
 
@@ -384,8 +391,9 @@ async def video(headers, query, reader, writer):
         connecting = x11.Display()
         await connecting.connect(DISPLAY)
         display = connecting
-    await display.set_scale(scale)
-    await display.set_work_area(width, height)
+    if not GNOME:  # Which has a settings daemon and a window manager for that.
+        await display.set_scale(scale)
+        await display.set_work_area(width, height)
     await browser.resize(width, height, scale)
     encoder = await asyncio.create_subprocess_exec(*encoder_command(width, height), stdout=asyncio.subprocess.PIPE)
     unshown = asyncio.Semaphore(MAX_UNSHOWN)

@@ -179,15 +179,19 @@ class Display:
     # Clipboard
     async def paste(self, text):
         self.clipboard = text.encode()
-        self.request(22, 0, struct.pack("<III", self.window, await self.atom("CLIPBOARD"), 0))
-        control = self.find_key(KEYSYMS["Control"])[0]
-        held = control in self.held
-        if not held:
-            await self.key("Control", True)
-        await self.key("v", True)
-        await self.key("v", False)
-        if not held:
-            await self.key("Control", False)
+        # Shift+Insert also works in terminals, which take the primary selection then.
+        for selection in ("CLIPBOARD", "PRIMARY"):
+            self.request(22, 0, struct.pack("<III", self.window, await self.atom(selection), 0))
+        held = [code for code in self.held if code in (self.find_key(KEYSYMS["Control"])[0], self.find_key(SHIFT)[0])]
+        for code in held:
+            self.fake(KEY_RELEASE, code)
+        await self.key("Shift", True)
+        await self.key("Insert", True)
+        await self.key("Insert", False)
+        await self.key("Shift", False)
+        for code in held:
+            self.fake(KEY_PRESS, code)
+        self.held.update(held)
 
     async def hand_over(self, event):
         time, _, requestor, selection, target, name = struct.unpack_from("<IIIIII", event, 4)

@@ -1,0 +1,56 @@
+# Opens an Ubuntu GNOME desktop on the runner in your browser through a Cloudflare Quick Tunnel.
+# Run it from the Actions tab, then open the URL shown in the "Open this URL" step.
+#
+# The desktop has a terminal, so whoever opens the URL controls the whole runner. In a public
+# repository anyone can read that URL. To require a password, add a repository secret named
+# VIEWER_PASSWORD. Without it, the URL alone grants access.
+name: GNOME Tunnel
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  tunnel:
+    # Newer releases have no GNOME on X11 anymore, which the viewer captures and controls.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      DISPLAY: ":99"
+      GNOME: "1"
+      DBUS_SESSION_BUS_ADDRESS: unix:path=/run/user/1001/bus
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Start viewer, tunnel and downloads
+        env:
+          VIEWER_PASSWORD: ${{ secrets.VIEWER_PASSWORD }}
+        run: bash viewer/start.sh
+      - name: Install GNOME
+        run: |
+          # Chrome is part of the image, but reading it from disk for the first time is slow.
+          cat /opt/google/chrome/{chrome,*.pak,icudtl.dat,locales/ja.pak} > /dev/null &
+          # The parts of ubuntu-desktop-minimal that matter here, in a third of its time.
+          sudo rm -f /var/lib/man-db/auto-update
+          echo force-unsafe-io | sudo tee /etc/dpkg/dpkg.cfg.d/unsafe-io > /dev/null
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -qq --no-install-recommends \
+            tigervnc-standalone-server x11-xserver-utils libgl1-mesa-dri at-spi2-core librsvg2-common adwaita-icon-theme \
+            ubuntu-session gnome-shell gnome-shell-extension-ubuntu-dock gnome-shell-extension-appindicator \
+            gnome-settings-daemon ubuntu-settings ubuntu-wallpapers fonts-ubuntu \
+            yaru-theme-gnome-shell yaru-theme-gtk yaru-theme-icon gir1.2-dbusmenu-glib-0.4 \
+            nautilus gnome-terminal gnome-text-editor gnome-calculator gnome-system-monitor gnome-control-center \
+            xdg-user-dirs language-pack-ja language-pack-gnome-ja > "$RUNNER_TEMP/apt.log" 2>&1 ||
+            { tail -20 "$RUNNER_TEMP/apt.log"; exit 1; }
+      - name: Start GNOME
+        run: bash viewer/gnome.sh
+      - name: Open this URL
+        run: |
+          url=$(cat "$RUNNER_TEMP/url")
+          echo "$url"
+          echo "::notice title=GNOME::$url"
+          echo "[$url]($url)" >> "$GITHUB_STEP_SUMMARY"
+      - name: Keep tunnel open for 10 minutes (cancel the run to close it)
+        run: sleep 600
