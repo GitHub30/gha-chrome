@@ -327,7 +327,7 @@ class Direct:
             if channel.label == "video":
                 self.frames = channel
             else:
-                channel.on("message", self.on_message)
+                channel.on("message", lambda data: self.on_message(data, channel.send))
 
         await self.connection.setRemoteDescription(rtc.RTCSessionDescription(sdp, "offer"))
         await self.connection.setLocalDescription(await self.connection.createAnswer())
@@ -349,7 +349,7 @@ class Direct:
 
 def encoder_command(width, height):
     if GNOME:  # Reads what Gnome.capture writes.
-        source = ["-f", "rawvideo", "-pixel_format", "yuv420p", "-use_wallclock_as_timestamps", "1", "-video_size", f"{width}x{height}"]
+        source = ["-f", "rawvideo", "-pixel_format", "nv12", "-use_wallclock_as_timestamps", "1", "-video_size", f"{width}x{height}"]
         source += ["-color_range", "tv", "-colorspace", "bt709", "-i", "pipe:0"]
     else:
         source = ["-f", "x11grab", "-draw_mouse", "0", "-framerate", str(FPS), "-video_size", f"{width}x{height}", "-i", f"{DISPLAY}+0,0"]
@@ -383,7 +383,7 @@ async def video(headers, query, reader, writer):
     global current_video, display
     key = next(h.split(":", 1)[1].strip() for h in headers if h.lower().startswith("sec-websocket-key:"))
     size = urllib.parse.parse_qs(query)
-    width = max(MIN_WIDTH, min(MAX_WIDTH, int(size["width"][0]))) & ~1
+    width = max(MIN_WIDTH, min(MAX_WIDTH, int(size["width"][0]))) & ~3  # GStreamer pads the lines of other widths.
     height = max(240, min(MAX_HEIGHT, int(size["height"][0]))) & ~1
     scale = max(1, min(4, width / MIN_WIDTH, float(size["scale"][0])))
     accept = base64.b64encode(hashlib.sha1((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest()).decode()
@@ -411,11 +411,13 @@ async def video(headers, query, reader, writer):
     answer = lambda message: writer.write(ws_frame(1, json.dumps(message).encode()))
     viewer_input = Input(display, browser, answer)
 
-    def on_message(data):
+    def on_message(data, reply=lambda text: writer.write(ws_frame(1, text.encode()))):
         if isinstance(data, bytes):
             unshown.release()
+        elif "ping" in (message := json.loads(data)):  # Measures the delay, so it goes back the same way at once.
+            reply(json.dumps({"pong": message["ping"]}))
         else:
-            viewer_input.queue.put_nowait(json.loads(data))
+            viewer_input.queue.put_nowait(message)
 
     browser.on_windows = lambda: answer({"windows": len(set(browser.windows.values()))})
     browser.on_windows()

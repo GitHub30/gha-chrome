@@ -13,7 +13,7 @@
   #toast.shown { opacity: 1 }
   #route { margin-right: auto }
   #view { flex: 1; min-height: 0; position: relative; display: flex; justify-content: center; align-items: flex-start; overflow: hidden }
-  #screen { max-width: 100%; max-height: 100%; user-select: none; touch-action: pinch-zoom }
+  #screen { flex: none; user-select: none; touch-action: pinch-zoom }
   #message { position: absolute; top: 40%; font-size: 16px; background: #202124; padding: 8px 16px; border-radius: 8px }
   #message:empty { display: none }
   #keys { position: fixed; top: 0; left: 0; width: 1px; height: 1px; font-size: 16px; opacity: 0; border: 0; padding: 0; resize: none }
@@ -23,10 +23,18 @@
   #keyboard { display: none }
   @media (pointer: coarse) { #keyboard { display: block } }
   @media (max-width: 600px) { #size { display: none } }
+  /* In full screen, the bar only covers the picture while it is open. */
+  #handle { display: none }
+  :fullscreen #view { align-items: center }
+  :fullscreen #bar { position: fixed; bottom: 0; left: 0; right: 0; background: #202124e6; visibility: hidden }
+  :fullscreen #bar.open { visibility: visible }
+  :fullscreen #handle { display: block; position: fixed; bottom: 0; left: 50%; transform: translateX(-50%); width: 72px; height: 18px;
+    padding: 0; border-radius: 8px 8px 0 0; font-size: 10px; opacity: .5 }
+  :fullscreen #bar.open + #handle { bottom: 33px }
 </style>
 <div id="view"><textarea id="keys" aria-label="キー入力" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false"></textarea><canvas id="screen" aria-label="Chromeの画面"></canvas><p id="message" role="status"></p></div>
 <div id="bar">
-  <span id="route"></span>
+  <span id="route" title="接続方式と往復の遅延"></span>
   <button type="button" id="close" hidden>× ウィンドウを閉じる</button>
   <select id="size" aria-label="画面サイズ">
     <option value="">ウィンドウに合わせる</option>
@@ -34,28 +42,41 @@
     <option>1280x720</option>
   </select>
   <button type="button" id="keyboard" aria-label="キーボード">⌨ キーボード</button>
+  <button type="button" id="fullscreen" hidden>⛶ 全画面</button>
 </div>
+<button type="button" id="handle" aria-label="操作バーを開閉">▲</button>
 <div id="toast" role="status"></div>
 <script>
 const $ = id => document.getElementById(id);
 const view = $('view'), canvas = $('screen'), keys = $('keys');
-const MIN_WIDTH = 500, MAX_WIDTH = 1920, MAX_HEIGHT = 2160, MAX_PIXELS = 1920 * 1080; // Size of the virtual display, and of the video.
+const MIN_WIDTH = 500, MAX_WIDTH = 1920, MAX_HEIGHT = 2160; // Size of the virtual display.
 const touch = matchMedia('(pointer: coarse)').matches;
+const MAX_PIXELS = 1920 * (touch ? 1080 : 1200); // What the encoder keeps up with.
 const BASE = location.href.replace(/^http/, 'ws').replace(/[?#].*/, '');
 const context = canvas.getContext('2d', { alpha: false, desynchronized: true });
 let video, videoTimer, directRetryAt = 0, width, height, scale;
 
 function resize() {
   const [w, h] = $('size').value ? $('size').value.split('x').map(Number) : [view.clientWidth, view.clientHeight];
-  // Phones have small pages with several pixels per CSS pixel.
-  const newScale = touch && !$('size').value
-    ? Math.max(1, Math.min(devicePixelRatio, Math.sqrt(MAX_PIXELS / (w * h)), MAX_WIDTH / w, MAX_HEIGHT / h)) : 1;
-  // The encoder needs even sizes. In windows narrower than Chrome allows, the picture is shrunk to fit.
-  const newWidth = Math.max(MIN_WIDTH, Math.min(MAX_WIDTH, w * newScale)) & ~1;
-  const newHeight = Math.max(240, Math.min(MAX_HEIGHT, MAX_PIXELS / newWidth, h * Math.max(newScale, newWidth / w))) & ~1;
+  // Phones have small pages with several pixels per CSS pixel. The picture for a very large window is enlarged.
+  const newScale = $('size').value ? 1
+    : Math.min(touch ? Math.max(1, devicePixelRatio) : 1, Math.sqrt(MAX_PIXELS / (w * h)), MAX_WIDTH / w, MAX_HEIGHT / h);
+  // The encoder needs even sizes, and the server a width that is a multiple of 4. In windows narrower than Chrome allows, the picture is shrunk to fit.
+  const newWidth = Math.max(MIN_WIDTH, Math.min(MAX_WIDTH, w * newScale)) & ~3;
+  const newHeight = Math.max(240, Math.min(MAX_HEIGHT, MAX_PIXELS / newWidth, h * newWidth / w)) & ~1;
   const changed = newWidth !== width || newHeight !== height;
-  [width, height, scale] = [newWidth, newHeight, Math.min(newScale, newWidth / MIN_WIDTH)];
+  [width, height, scale] = [newWidth, newHeight, Math.max(1, Math.min(newScale, newWidth / MIN_WIDTH))];
   if (changed || !video) connectVideo();
+}
+
+// Fits the picture into the window, whatever size is still arriving.
+function layout() {
+  let fit = Math.min(view.clientWidth / canvas.width, view.clientHeight / canvas.height);
+  // A size that was chosen is only enlarged in full screen. A pixel of difference is not worth the blur.
+  if ($('size').value && !document.fullscreenElement) fit = Math.min(1, fit);
+  if (Math.abs(fit - 1) < .005) fit = 1;
+  canvas.style.width = `${canvas.width * fit}px`;
+  canvas.style.height = `${canvas.height * fit}px`;
 }
 
 // The screen arrives as numbered AV1 frames, the first of which is a key frame. They start on
@@ -84,7 +105,8 @@ function announce(route, text) {
 
 class VideoLink {
   constructor() {
-    $('route').textContent = 'WebSocket';
+    this.delays = []; // Of the last answers, in ms.
+    this.showRoute();
     this.expected = 0; // Number of the next frame to decode.
     this.frames = new Map(); // Frames that overtook others while the route changed.
     this.attempts = 0;
@@ -99,13 +121,40 @@ class VideoLink {
     this.socket.onopen = () => this.tryDirectly(Math.max(0, directRetryAt - Date.now()));
     this.socket.onmessage = ({ data }) => {
       if (typeof data !== 'string') return this.receive(data);
-      const { answer, editable, windows } = JSON.parse(data);
-      if (windows !== undefined) return void ($('close').hidden = windows < 2);
+      const { answer, editable, windows, pong } = JSON.parse(data);
+      if (pong !== undefined) return this.answered(pong);
+      if (windows !== undefined) {
+        // The first one comes once the server is done preparing, which should not count as delay.
+        if (!this.pinging) { this.pinging = setInterval(() => this.ping(), 2000); this.ping(); }
+        return void ($('close').hidden = windows < 2);
+      }
       if (editable !== undefined) return editable ? keys.focus() : keys.blur();
       if (!answer) return this.stayOnTunnel('server has no WebRTC');
       this.peer?.setRemoteDescription({ type: 'answer', sdp: answer }).catch(e => this.stayOnTunnel(e.message));
     };
     this.closed = new Promise(resolve => { this.socket.onclose = ({ code }) => { this.close(); resolve(code); }; });
+  }
+
+  // Measures the way of the input and the video there and back, including what is queued on it.
+  ping() {
+    if (document.hidden) return void (this.asked = undefined);
+    // The last one is still on its way.
+    if (this.asked && this.asked.direct === this.direct()) return this.showRoute(performance.now() - this.asked.time);
+    this.asked = { time: performance.now(), direct: this.direct() };
+    this.send(JSON.stringify({ ping: this.asked.time }));
+    this.showRoute();
+  }
+
+  answered(time) {
+    if (time !== this.asked?.time) return; // Of the route before.
+    this.asked = undefined;
+    this.delays = [...this.delays, performance.now() - time].slice(-3);
+    this.showRoute();
+  }
+
+  showRoute(delay = [...this.delays].sort((a, b) => a - b)[this.delays.length >> 1]) {
+    if (video && this !== video) return;
+    $('route').textContent = `${this.direct() ? 'WebRTC' : 'WebSocket'}${delay === undefined ? '' : ` ${Math.round(delay)} ms`}`;
   }
 
   direct() { return this.input?.readyState === 'open' && this.moved; }
@@ -121,7 +170,8 @@ class VideoLink {
     frames.binaryType = 'arraybuffer';
     frames.onmessage = ({ data }) => this.receive(data);
     this.input = peer.createDataChannel('input');
-    this.input.onopen = () => { this.moved = true; $('route').textContent = 'WebRTC'; this.announceDirect(peer); };
+    this.input.onopen = () => { this.moved = true; this.delays = []; this.ping(); this.announceDirect(peer); };
+    this.input.onmessage = ({ data }) => this.answered(JSON.parse(data).pong);
     let lost;
     peer.onconnectionstatechange = () => {
       clearTimeout(lost);
@@ -196,6 +246,7 @@ class VideoLink {
       if (canvas.width !== frame.displayWidth || canvas.height !== frame.displayHeight) {
         canvas.width = frame.displayWidth;
         canvas.height = frame.displayHeight;
+        layout();
       }
       context.drawImage(frame, 0, 0);
       $('message').textContent = '';
@@ -212,14 +263,15 @@ class VideoLink {
 
   close() {
     clearTimeout(this.retryTimer);
+    clearInterval(this.pinging);
     this.peer?.close();
     this.socket.close();
     if (this.decoder.state !== 'closed') this.decoder.close();
   }
 }
 let resizeTimer;
-new ResizeObserver(() => { if (video) { clearTimeout(resizeTimer); resizeTimer = setTimeout(resize, 200); } }).observe(view);
-$('size').onchange = () => { resize(); focusKeys(); };
+new ResizeObserver(() => { layout(); if (video) { clearTimeout(resizeTimer); resizeTimer = setTimeout(resize, 200); } }).observe(view);
+$('size').onchange = () => { layout(); resize(); focusKeys(); };
 
 (async () => {
   const support = window.VideoDecoder && await VideoDecoder.isConfigSupported({ codec: 'av01.0.08M.08' });
@@ -238,6 +290,7 @@ function wheel(e, dx, dy) { send({ type: 'wheel', ...position(e), dx, dy }); }
 function focusKeys() { if (!touch) keys.focus(); }
 
 canvas.onpointerdown = e => {
+  openBar(false);
   if (e.pointerType === 'touch') return touchStart(e);
   if (e.button > 2) return;
   e.preventDefault(); keys.focus();
@@ -314,6 +367,26 @@ $('close').onclick = () => { send({ type: 'close_window' }); focusKeys(); };
 $('keyboard').onpointerdown = e => e.preventDefault();
 $('keyboard').onmousedown = e => e.preventDefault();
 $('keyboard').onclick = () => { if (document.activeElement === keys) keys.blur(); else keys.focus(); };
+
+$('fullscreen').hidden = !document.fullscreenEnabled;
+$('fullscreen').onclick = async () => {
+  if (document.fullscreenElement) return document.exitFullscreen();
+  await document.documentElement.requestFullscreen({ navigationUI: 'hide' });
+  // Lets Esc, Ctrl+W and the like through. Holding Esc then leaves full screen.
+  navigator.keyboard?.lock?.().catch(() => {});
+};
+document.onfullscreenchange = () => {
+  $('fullscreen').textContent = document.fullscreenElement ? '⛶ 全画面を終了' : '⛶ 全画面';
+  openBar(false);
+  focusKeys();
+};
+function openBar(open) {
+  $('bar').classList.toggle('open', open);
+  $('handle').textContent = open ? '▼' : '▲';
+}
+// Keep the focus, and with it the on-screen keyboard.
+$('handle').onpointerdown = $('handle').onmousedown = e => e.preventDefault();
+$('handle').onclick = () => openBar(!$('bar').classList.contains('open'));
 
 // The on-screen keyboard covers the page, so move up what was tapped.
 visualViewport.onresize = () => {

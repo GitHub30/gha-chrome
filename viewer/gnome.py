@@ -97,7 +97,7 @@ class Gnome:
             "gst-launch-1.0", "-q", "pipewiresrc", f"path={self.node}", "do-timestamp=true",
             # GNOME only sends changes. Repeated pictures let the video sharpen after motion.
             "keepalive-time=33", "!", f"video/x-raw,width={width},height={height},max-framerate=30/1", "!",
-            "videoconvert", "n-threads=2", "!", "video/x-raw,format=I420,colorimetry=bt709", "!", "fdsink", "sync=false",
+            "videoconvert", "n-threads=2", "!", "video/x-raw,format=NV12,colorimetry=bt709", "!", "fdsink", "sync=false",
             stdout=output,
         )  # fmt: skip
         os.close(output)
