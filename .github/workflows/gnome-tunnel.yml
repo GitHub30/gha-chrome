@@ -14,7 +14,7 @@ permissions: {}
 jobs:
   tunnel:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 18
     env:
       GNOME: "1"
       DBUS_SESSION_BUS_ADDRESS: unix:path=/run/user/1001/bus
