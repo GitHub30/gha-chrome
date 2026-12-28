@@ -21,10 +21,26 @@ jobs:
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
-      - name: Start viewer, tunnel and downloads
+      - name: Start viewer and tunnel
+        id: tunnel
+        background: true
         env:
           VIEWER_PASSWORD: ${{ secrets.VIEWER_PASSWORD }}
-        run: bash viewer/start.sh
+        run: bash viewer/tunnel.sh
+      - name: Download ffmpeg
+        id: ffmpeg
+        background: true
+        run: bash viewer/ffmpeg.sh
+      - name: Download fonts
+        id: fonts
+        background: true
+        run: bash viewer/fonts.sh
+      - name: Install WebRTC packages
+        background: true
+        continue-on-error: true
+        run: bash viewer/webrtc.sh
+      - name: Wait for the fonts, programs only see those that are complete when they start
+        wait: fonts
       - name: Start Chrome
         run: |
           # The viewer controls Chrome completely, so keep it away from the runner's files.
@@ -32,9 +48,6 @@ jobs:
           echo '{"URLBlocklist": ["file://*", "view-source:*", "169.254.169.254"], "BrowserSignin": 0, "DefaultBrowserSettingEnabled": false}' |
             sudo tee /etc/opt/chrome/policies/managed/tunnel.json > /dev/null
           cd "$RUNNER_TEMP"
-          # Chrome only sees fonts that are complete when it starts.
-          timeout 30 tail --pid="$(cat font.pid)" -f /dev/null || echo "::warning::Font download is slow"
-          if grep -q Failed font.log; then echo "::warning::$(grep Failed font.log | tr '\n' ' ')"; fi
           setsid nohup Xvfb "$DISPLAY" -screen 0 1920x2160x24 > xvfb.log 2>&1 &
           for _ in $(seq 50); do [ -S "/tmp/.X11-unix/X${DISPLAY#:}" ] && break; sleep 0.1; done
           # Closing the last tab quits Chrome, so start it again.
@@ -48,13 +61,14 @@ jobs:
           EOF
           setsid nohup bash chrome.sh > chrome.log 2>&1 &
           for _ in $(seq 150); do
-            url=$(grep -oE 'https://[a-z0-9-]+\.trycloudflare\.com' tunnel.log | grep -v '//api\.' | head -1) || true
-            if [ -n "$url" ] && [ -x ffmpeg ] && grep -q 'Registered tunnel connection' tunnel.log &&
-              curl -fs -o /dev/null http://127.0.0.1:9222/json/version; then ready=1; break; fi
+            if curl -fs -o /dev/null http://127.0.0.1:9222/json/version; then exit; fi
             sleep 0.2
           done
-          if [ -z "$ready" ]; then echo "Chrome, ffmpeg or tunnel did not start"; tail -5 xvfb.log chrome.log ffmpeg.log; grep -E 'ERR|failed' tunnel.log; exit 1; fi
-          echo "$url/$(cat path)" > url
+          echo "Chrome did not start"
+          tail -5 xvfb.log chrome.log
+          exit 1
+      - name: Wait for the tunnel and ffmpeg
+        wait: [tunnel, ffmpeg]
       - name: Open this URL
         run: |
           url=$(cat "$RUNNER_TEMP/url")

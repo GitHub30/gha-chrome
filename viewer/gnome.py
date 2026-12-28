@@ -1,52 +1,202 @@
-"""Fits a GNOME desktop on X11 to the size and scale of the viewer."""
+"""Shows and controls GNOME without a screen, through the interfaces its own remote desktop uses.
+
+Mutter adds a virtual monitor as big as the PipeWire stream that is asked for.
+"""
 import asyncio
-import re
+import os
+import sys
+import time
 
-DISPLAY_CONFIG = [
-    "gdbus", "call", "--session", "--dest", "org.gnome.Mutter.DisplayConfig",
-    "--object-path", "/org/gnome/Mutter/DisplayConfig", "--method",
-]  # fmt: skip
+from x11 import KEYSYMS, SHIFT, keysym_of
 
-
-async def run(*command):
-    process = await asyncio.create_subprocess_exec(
-        *command, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL
-    )
-    return (await process.communicate())[0].decode()
+MUTTER = "org.gnome.Mutter."
+BUTTONS = {1: 0x110, 2: 0x112, 3: 0x111}  # X11 number -> Linux code
+SCROLL_WHEEL = 2
+NOTCH, NOTCH_PIXELS = 10, 120  # A notch of a mouse wheel in Wayland's units, and how far Chrome scrolls for it.
 
 
 class Gnome:
-    """Has the interface of server.Browser."""
+    """Has the interfaces of both server.Browser and x11.Display."""
 
     def __init__(self):
-        self.width, self.height, self.scale = 0, 0, 1
-        self.windows, self.on_windows = {}, lambda: None
+        self.width, self.height, self.scale, self.applied_scale = 0, 0, 1, 1
+        self.windows, self.on_windows = {}, lambda: None  # GNOME's windows have their own close button.
+        self.held, self.buttons, self.shift_sent = set(), set(), False
+        self.session = self.stream = self.node = self.capture = self.frames = None
 
     async def run(self):
-        """There is no connection to keep."""
+        """Connects as soon as GNOME is installed and running."""
+        while not self.session:
+            try:
+                await asyncio.to_thread(self.connect)
+            except Exception:  # Not even the packages are there at first.
+                await asyncio.sleep(0.3)
+        print("GNOME: connected", file=sys.stderr, flush=True)
 
+    # D-Bus
+    def connect(self):
+        from gi.repository import Gio, GLib
+
+        self.Gio, self.GLib = Gio, GLib
+        self.bus = Gio.bus_get_sync(Gio.BusType.SESSION)
+        if not self.ask("org.freedesktop.DBus", "/", "org.freedesktop.DBus.NameHasOwner", "(s)", MUTTER + "ScreenCast")[0]:
+            raise OSError("GNOME is not running")
+        remote, cast = MUTTER + "RemoteDesktop", MUTTER + "ScreenCast"
+        session, = self.ask(remote, "/" + remote.replace(".", "/"), remote + ".CreateSession")
+        number, = self.ask(remote, session, "org.freedesktop.DBus.Properties.Get", "(ss)", remote + ".Session", "SessionId")
+        options = {"remote-desktop-session-id": GLib.Variant("s", number)}
+        path, = self.ask(cast, "/" + cast.replace(".", "/"), cast + ".CreateSession", "(a{sv})", options)
+        # Without the pointer, the viewer's own is visible.
+        options = {"cursor-mode": GLib.Variant("u", 0), "is-platform": GLib.Variant("b", True)}
+        self.stream, = self.ask(cast, path, cast + ".Session.RecordVirtual", "(a{sv})", options)
+        context, nodes = GLib.MainContext.new(), []
+        context.push_thread_default()
+        try:
+            added = self.bus.signal_subscribe(
+                None, cast + ".Stream", "PipeWireStreamAdded", self.stream, None, Gio.DBusSignalFlags.NONE,
+                lambda *signal: nodes.append(signal[5].unpack()[0]),
+            )  # fmt: skip
+            self.ask(remote, session, remote + ".Session.Start")
+            timeout = GLib.timeout_source_new_seconds(5)
+            timeout.set_callback(lambda *_: nodes.append(None))
+            timeout.attach(context)
+            while not nodes:
+                context.iteration(True)
+            timeout.destroy()
+            self.bus.signal_unsubscribe(added)
+        finally:
+            context.pop_thread_default()
+        if nodes[0] is None:
+            raise OSError("no PipeWire stream")
+        self.node, self.session = nodes[0], session
+
+    def ask(self, name, path, method, signature="()", *arguments):
+        interface, _, method = method.rpartition(".")
+        parameters = self.GLib.Variant(signature, arguments)
+        return self.bus.call_sync(name, path, interface, method, parameters, None, self.Gio.DBusCallFlags.NONE, 3000, None).unpack()
+
+    def notify(self, method, signature, *arguments):
+        """Sends input without waiting. It stays in order."""
+        if self.session:
+            name, parameters = MUTTER + "RemoteDesktop", self.GLib.Variant(signature, arguments)
+            self.bus.call(name, self.session, name + ".Session", method, parameters, None, self.Gio.DBusCallFlags.NONE, -1, None, None)
+
+    async def text(self, method, signature="()", *arguments):
+        """Calls viewer/gnome-extension."""
+        return await asyncio.to_thread(self.ask, "org.gnome.Shell", "/viewer/Text", "viewer.Text." + method, signature, *arguments)
+
+    # Picture
     async def resize(self, width, height, scale):
+        """Starts the capture. Its raw frames can be read from self.frames."""
         self.width, self.height, self.scale = width, height, scale
-        output = re.search(r"^(\S+) connected", await run("xrandr"), re.M)[1]
-        mode = f"{width}x{height}"
-        # The timing is made up, a virtual display does not need any.
-        await run("xrandr", "--newmode", mode, "60", *[str(width)] * 4, *[str(height)] * 4)
-        await run("xrandr", "--addmode", output, mode)
-        await run("xrandr", "--output", output, "--mode", mode)
-        for _ in range(20):
-            state = await run(*DISPLAY_CONFIG, "org.gnome.Mutter.DisplayConfig.GetCurrentState")
-            current = re.search(rf"\('({mode}@[\d.]+)', {width}, {height}, [\d.]+, [\d.]+, \[([\d., ]+)\], {{'is-current': <true>", state)
-            if current:
-                break
+        while not self.session:
             await asyncio.sleep(0.1)
-        else:
-            return
-        # GNOME only has whole steps on X11, and refuses those that leave too little space.
-        steps = [float(step) for step in current[2].split(",") if float(step) <= scale + 0.2]
-        serial = re.search(r"\(uint32 (\d+)", state)[1]
-        monitor = f"[(0, 0, {max(steps, default=1.0)}, 0, true, [('{output}', '{current[1]}', {{}})])]"
-        await run(*DISPLAY_CONFIG, "org.gnome.Mutter.DisplayConfig.ApplyMonitorsConfig", serial, "1", monitor, "{}")
+        await self.stop()
+        self.frames, output = os.pipe()
+        self.capture = await asyncio.create_subprocess_exec(
+            "gst-launch-1.0", "-q", "pipewiresrc", f"path={self.node}", "do-timestamp=true",
+            # GNOME only sends changes. Repeated pictures let the video sharpen after motion.
+            "keepalive-time=33", "!", f"video/x-raw,width={width},height={height},max-framerate=30/1", "!",
+            "videoconvert", "n-threads=2", "!", "video/x-raw,format=I420,colorimetry=bt709", "!", "fdsink", "sync=false",
+            stdout=output,
+        )  # fmt: skip
+        os.close(output)
+        await asyncio.to_thread(self.apply_scale)
 
-    async def probe(self):
-        """Pages are described by server.Browser only."""
-        return None
+    def apply_scale(self):
+        config, path = MUTTER + "DisplayConfig", "/org/gnome/Mutter/DisplayConfig"
+        for _ in range(50):
+            serial, monitors, _, _ = self.ask(config, path, config + ".GetCurrentState")
+            for (connector, *_), modes, _ in monitors:
+                for mode, width, height, _, _, scales, properties in modes:
+                    if properties.get("is-current") and (width, height) == (self.width, self.height):
+                        # The fractional ones look blurred and are easier to get wrong.
+                        scale = max([s for s in scales if s == int(s) and s <= self.scale + 0.2], default=1.0)
+                        monitor = (0, 0, scale, 0, True, [(connector, mode, {})])
+                        self.ask(config, path, config + ".ApplyMonitorsConfig", "(uua(iiduba(ssa{sv}))a{sv})", serial, 1, [monitor], {})
+                        self.applied_scale = scale
+                        return
+            time.sleep(0.05)
+
+    async def stop(self):
+        if self.capture and self.capture.returncode is None:
+            self.capture.terminate()
+            await self.capture.wait()
+        if self.frames is not None:
+            os.close(self.frames)
+            self.frames = None
+
+    # Input
+    def move(self, x, y):
+        self.notify("NotifyPointerMotionAbsolute", "(sdd)", self.stream, x / self.applied_scale, y / self.applied_scale)
+
+    def button(self, number, down):
+        self.send_shift(SHIFT in self.held)
+        (self.buttons.add if down else self.buttons.discard)(number)
+        if number in BUTTONS:
+            self.notify("NotifyPointerButton", "(ib)", BUTTONS[number], down)
+
+    def scroll(self, x, y):
+        self.notify("NotifyPointerAxis", "(ddu)", x * NOTCH / NOTCH_PIXELS, y * NOTCH / NOTCH_PIXELS, SCROLL_WHEEL)
+
+    def fake(self, symbol, down):
+        self.notify("NotifyKeyboardKeysym", "(ub)", symbol, down)
+
+    def send_shift(self, down):
+        if down != self.shift_sent:
+            self.shift_sent = down
+            self.fake(SHIFT, down)
+
+    async def key(self, name, down):
+        """Presses or releases a key by its DOM name, whatever the layout of the viewer's keyboard."""
+        symbol = KEYSYMS.get(name) or (keysym_of(name) if len(name) == 1 else None)
+        if not symbol:
+            return
+        if len(name) == 1 and not name.isascii():
+            if down:
+                await self.type(name)
+            return
+        (self.held.add if down else self.held.discard)(symbol)
+        if symbol == SHIFT:
+            self.send_shift(down)
+            return
+        if down:  # GNOME itself adds the Shift that a character needs.
+            self.send_shift(SHIFT in self.held and (len(name) > 1 or name == " "))
+        self.fake(symbol, down)
+
+    async def type(self, text):
+        if text.isascii():
+            for char in text:
+                name = "Enter" if char == "\n" else char
+                await self.key(name, True)
+                await self.key(name, False)
+            return
+        await asyncio.sleep(0.03)  # Let the keys before arrive, they take another way.
+        if not (await self.text("Commit", "(s)", text))[0]:
+            await self.paste(text)
+
+    async def paste(self, text):
+        await self.text("Copy", "(s)", text)
+        held = [symbol for symbol in self.held if symbol == KEYSYMS["Control"]]
+        for symbol in held:
+            self.fake(symbol, False)
+        # Unlike Ctrl+V, this also works in terminals.
+        self.send_shift(True)
+        self.fake(KEYSYMS["Insert"], True)
+        self.fake(KEYSYMS["Insert"], False)
+        self.send_shift(SHIFT in self.held)
+        for symbol in held:
+            self.fake(symbol, True)
+        await asyncio.sleep(0.15)  # The program fetches the text before it gets the next key.
+
+    async def editable(self):
+        """Tells whether what has the focus takes text."""
+        return (await self.text("Editable"))[0]
+
+    def release(self):
+        for symbol in self.held - {SHIFT}:
+            self.fake(symbol, False)
+        for number in list(self.buttons):
+            self.button(number, False)
+        self.held = set()
+        self.send_shift(False)
