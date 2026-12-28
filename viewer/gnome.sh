@@ -49,3 +49,5 @@ if ! timeout 40 systemctl --user start desktop; then
   journalctl --user -n 40 --no-pager
   exit 1
 fi
+# Chrome opens faster once its files were read.
+cat /opt/google/chrome/{chrome,*.pak,icudtl.dat,locales/ja.pak} > /dev/null 2>&1 &
