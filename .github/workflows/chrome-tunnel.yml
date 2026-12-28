@@ -1,4 +1,5 @@
 # Opens Chrome on the runner in your browser through a Cloudflare Quick Tunnel.
+# The screen is sent as AV1 video, which needs a 4-core runner. Chrome and Xvfb are part of its image.
 # Run it from the Actions tab, then open the URL shown in the "Open this URL" step.
 #
 # In a public repository anyone can read that URL. To require a password, add a
@@ -12,63 +13,53 @@ permissions: {}
 
 jobs:
   tunnel:
-    runs-on: ubuntu-slim
+    runs-on: ubuntu-latest
     timeout-minutes: 14
     env:
-      CHROME_URL: https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb
+      DISPLAY: ":99"
     steps:
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
-      # Runs in the background while Chrome is being restored.
-      - name: Start viewer, tunnel and font download
+      - name: Start viewer, tunnel and downloads
         env:
           VIEWER_PASSWORD: ${{ secrets.VIEWER_PASSWORD }}
         run: |
           token=${VIEWER_PASSWORD:-$(openssl rand -hex 16)}
           # With a password, the URL alone is not enough and the viewer asks for it.
           if [ -z "$VIEWER_PASSWORD" ]; then echo "$token/" > "$RUNNER_TEMP/path"; else : > "$RUNNER_TEMP/path"; fi
-          VIEWER_TOKEN=$token setsid nohup python3 viewer/server.py > "$RUNNER_TEMP/viewer.log" 2>&1 &
+          FFMPEG=$RUNNER_TEMP/ffmpeg VIEWER_TOKEN=$token setsid nohup python3 viewer/server.py > "$RUNNER_TEMP/viewer.log" 2>&1 &
           cat > "$RUNNER_TEMP/tunnel.sh" <<'EOF'
-          curl -fsSLo cloudflared https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64
+          curl -fsSL --max-time 20 --retry 3 --retry-all-errors -o cloudflared https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64
           chmod +x cloudflared
           exec ./cloudflared tunnel --no-autoupdate --protocol http2 --url http://127.0.0.1:6080
           EOF
           cd "$RUNNER_TEMP"
           setsid nohup bash tunnel.sh > tunnel.log 2>&1 &
           # CJK (including Simplified Chinese and Korean) and emoji.
+          cat > font.sh <<'EOF'
           mkdir -p ~/.fonts
-          setsid nohup curl -fsSL --remote-name-all --output-dir ~/.fonts --parallel \
-            https://raw.githubusercontent.com/notofonts/noto-cjk/main/Sans/OTC/NotoSansCJK-Regular.ttc \
-            https://raw.githubusercontent.com/notofonts/noto-cjk/main/Sans/OTC/NotoSansCJK-Bold.ttc \
-            https://raw.githubusercontent.com/google/fonts/main/ofl/notocoloremoji/NotoColorEmoji-Regular.ttf > font.log 2>&1 &
+          for path in notofonts/noto-cjk/main/Sans/OTC/NotoSansCJK-Regular.ttc \
+            notofonts/noto-cjk/main/Sans/OTC/NotoSansCJK-Bold.ttc \
+            google/fonts/main/ofl/notocoloremoji/NotoColorEmoji-Regular.ttf; do
+            # Normally takes a second, but the server sometimes stalls or answers 503.
+            curl -fsS --max-time 5 --retry 5 --retry-delay 1 --retry-all-errors \
+              -o ~/.fonts/"${path##*/}" "https://raw.githubusercontent.com/$path" || echo "Failed: $path" &
+          done
+          wait
+          EOF
+          setsid nohup bash font.sh > font.log 2>&1 &
           echo $! > font.pid
-      # The key changes whenever Chrome or the runner image's packages are updated.
-      - name: Get cache key
-        id: key
-        run: |
-          etag=$(curl -fsSI "$CHROME_URL" | tr -d '\r"' | awk 'tolower($1) == "etag:" { print $2 }')
-          test -n "$etag"
-          image=$(sha256sum /var/lib/dpkg/status | cut -c1-16)
-          echo "key=chrome-$image-$etag" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache@v5
-        id: cache
-        with:
-          path: ~/chrome.tar.zst
-          key: ${{ steps.key.outputs.key }}
-      - name: Install Google Chrome
-        if: steps.cache.outputs.cache-hit != 'true'
-        run: |
-          curl -fsSLo "$RUNNER_TEMP/chrome.deb" "$CHROME_URL"
-          sudo apt-get update
-          touch "$RUNNER_TEMP/before"
-          sudo apt-get install -y --no-install-recommends "$RUNNER_TEMP/chrome.deb"
-          # Archive everything the installation added or changed.
-          sudo find /etc /opt /usr /var/lib/dpkg -cnewer "$RUNNER_TEMP/before" -print0 |
-            sudo tar --zstd -cPf ~/chrome.tar.zst --no-recursion --null -T -
-      - name: Restore Google Chrome
-        if: steps.cache.outputs.cache-hit == 'true'
-        run: sudo tar --zstd -xPf ~/chrome.tar.zst
+          # A static ffmpeg with libaom, much faster to get than the apt package.
+          echo "imageio-ffmpeg==0.8.2 --hash=sha256:4749aa8d7c46c0c194373e97d0dba0b8cee66cd1c4fcea84a91ac37d46f79dc1" > ffmpeg.txt
+          cat > ffmpeg.sh <<'EOF'
+          set -e
+          python3 -m pip download --quiet --disable-pip-version-check --no-deps --only-binary :all: --require-hashes -r ffmpeg.txt -d wheel
+          unzip -p wheel/*.whl 'imageio_ffmpeg/binaries/ffmpeg-*' > ffmpeg.part
+          chmod +x ffmpeg.part
+          mv ffmpeg.part ffmpeg
+          EOF
+          setsid nohup bash ffmpeg.sh > ffmpeg.log 2>&1 &
       - name: Start Chrome
         run: |
           # The viewer controls Chrome completely, so keep it away from the runner's files.
@@ -78,16 +69,19 @@ jobs:
           cd "$RUNNER_TEMP"
           # Chrome only sees fonts that are complete when it starts.
           timeout 30 tail --pid="$(cat font.pid)" -f /dev/null || echo "::warning::Font download is slow"
-          if [ -s font.log ]; then echo "::warning::Font download failed: $(tail -1 font.log)"; fi
-          setsid nohup google-chrome --headless --no-sandbox --no-first-run --remote-debugging-port=9222 \
+          if grep -q Failed font.log; then echo "::warning::$(grep Failed font.log | tr '\n' ' ')"; fi
+          setsid nohup Xvfb "$DISPLAY" -screen 0 1920x1080x24 > xvfb.log 2>&1 &
+          for _ in $(seq 50); do [ -S "/tmp/.X11-unix/X${DISPLAY#:}" ] && break; sleep 0.1; done
+          setsid nohup google-chrome --kiosk --window-position=0,0 --window-size=1920,1080 \
+            --no-first-run --no-default-browser-check --password-store=basic --remote-debugging-port=9222 \
             --user-data-dir="$RUNNER_TEMP/profile" "https://github.com/$GITHUB_REPOSITORY" > chrome.log 2>&1 &
           for _ in $(seq 150); do
             url=$(grep -oE 'https://[a-z0-9-]+\.trycloudflare\.com' tunnel.log | grep -v '//api\.' | head -1) || true
-            if [ -n "$url" ] && grep -q 'Registered tunnel connection' tunnel.log &&
+            if [ -n "$url" ] && [ -x ffmpeg ] && grep -q 'Registered tunnel connection' tunnel.log &&
               curl -fs -o /dev/null http://127.0.0.1:9222/json/version; then ready=1; break; fi
             sleep 0.2
           done
-          if [ -z "$ready" ]; then echo "Chrome or tunnel did not start"; tail -5 chrome.log; grep -E 'ERR|failed' tunnel.log; exit 1; fi
+          if [ -z "$ready" ]; then echo "Chrome, ffmpeg or tunnel did not start"; tail -5 xvfb.log chrome.log ffmpeg.log; grep -E 'ERR|failed' tunnel.log; exit 1; fi
           echo "$url/$(cat path)" > url
       - name: Open this URL
         run: |

@@ -15,6 +15,8 @@
   #url { flex: 1; min-width: 0 }
   #view { flex: 1; min-height: 0; position: relative; display: flex; justify-content: center; align-items: flex-start }
   #screen { max-width: 100%; max-height: 100%; user-select: none }
+  #message { position: absolute; top: 40%; font-size: 16px; background: #202124; padding: 8px 16px; border-radius: 8px }
+  #message:empty { display: none }
   #keys { position: absolute; width: 1px; height: 1px; opacity: 0; border: 0; padding: 0; resize: none }
 </style>
 <div id="tabs"><button type="button" id="new" aria-label="新しいタブ">＋</button></div>
@@ -29,13 +31,16 @@
     <option>1280x720</option>
   </select>
 </form>
-<div id="view"><textarea id="keys" aria-label="キー入力"></textarea><img id="screen" alt="Chromeの画面" draggable="false"></div>
+<div id="view"><textarea id="keys" aria-label="キー入力"></textarea><canvas id="screen" aria-label="Chromeの画面"></canvas><p id="message" role="status"></p></div>
 <script>
 const $ = id => document.getElementById(id);
-const view = $('view'), image = $('screen'), keys = $('keys'), url = $('url');
+const view = $('view'), canvas = $('screen'), keys = $('keys'), url = $('url');
 const pending = new Map();
 const tabs = new Map(); // targetId -> { info, element, session }
-let ws, nextId = 0, active, width, height;
+const MAX_WIDTH = 1920, MAX_HEIGHT = 1080;
+const BASE = location.href.replace(/^http/, 'ws').replace(/[?#].*/, '');
+const context = canvas.getContext('2d', { alpha: false, desynchronized: true });
+let ws, video, videoTimer, nextId = 0, active, width, height;
 
 function call(method, params = {}, sessionId) {
   if (ws.readyState !== WebSocket.OPEN) return Promise.resolve({});
@@ -81,14 +86,8 @@ const events = {
     tabs.delete(targetId);
     if (targetId !== active) return;
     active = undefined;
-    image.removeAttribute('src');
     const next = ids[index + 1] ?? ids[index - 1];
     if (next) activate(next);
-  },
-  'Page.screencastFrame'({ data, sessionId: frame }, session) {
-    call('Page.screencastFrameAck', { sessionId: frame }, session);
-    if (session !== tabs.get(active)?.session) return;
-    image.src = 'data:image/jpeg;base64,' + data;
   },
   'Page.javascriptDialogOpening'({ type, message, defaultPrompt }, session) {
     const answer = type === 'prompt' ? prompt(message, defaultPrompt)
@@ -109,9 +108,7 @@ function render(id) {
 
 async function activate(id) {
   if (id === active) return;
-  const previous = tabs.get(active);
   active = id;
-  if (previous?.session) call('Page.stopScreencast', {}, previous.session);
   url.blur();
   for (const key of tabs.keys()) render(key);
   const tab = tabs.get(id);
@@ -119,11 +116,22 @@ async function activate(id) {
     const { sessionId } = await call('Target.attachToTarget', { targetId: id, flatten: true });
     tab.session = sessionId;
     call('Page.enable', {}, sessionId);
+    call('Emulation.setFocusEmulationEnabled', { enabled: true }, sessionId);
   }
   if (id !== active) return;
   call('Target.activateTarget', { targetId: id });
+  fillScreen(id);
   resize();
   (tab.info.url === 'about:blank' ? url : keys).focus();
+}
+
+// Pop-up windows open smaller than the captured screen.
+async function fillScreen(targetId) {
+  const { windowId, bounds } = await call('Browser.getWindowForTarget', { targetId });
+  if (!bounds || (!bounds.left && !bounds.top && bounds.width >= MAX_WIDTH && bounds.height >= MAX_HEIGHT)) return;
+  await call('Browser.setWindowBounds', { windowId, bounds: { windowState: 'normal' } });
+  await call('Browser.setWindowBounds', { windowId, bounds: { left: 0, top: 0, width: MAX_WIDTH, height: MAX_HEIGHT } });
+  call('Browser.setWindowBounds', { windowId, bounds: { windowState: 'fullscreen' } });
 }
 
 async function newTab() {
@@ -137,11 +145,50 @@ async function closeTab(id) {
 }
 
 function resize() {
-  [width, height] = $('size').value ? $('size').value.split('x').map(Number)
-    : [Math.max(320, view.clientWidth), Math.max(240, view.clientHeight)];
+  const [w, h] = $('size').value ? $('size').value.split('x').map(Number) : [view.clientWidth, view.clientHeight];
+  // The encoder needs even sizes.
+  const newWidth = Math.max(320, Math.min(MAX_WIDTH, w)) & ~1, newHeight = Math.max(240, Math.min(MAX_HEIGHT, h)) & ~1;
+  const changed = newWidth !== width || newHeight !== height;
+  [width, height] = [newWidth, newHeight];
   send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
-  send('Page.stopScreencast');
-  send('Page.startScreencast', { format: 'jpeg', quality: 80, maxWidth: width, maxHeight: height });
+  if (changed || !video) connectVideo();
+}
+
+// The screen arrives as AV1 frames, the first of which is a key frame.
+function connectVideo() {
+  clearTimeout(videoTimer);
+  video?.close();
+  const socket = video = new WebSocket(`${BASE}video?width=${width}&height=${height}`);
+  socket.binaryType = 'arraybuffer';
+  let first = true, count = 0;
+  const decoder = new VideoDecoder({
+    output(frame) {
+      if (socket === video) {
+        if (canvas.width !== frame.displayWidth || canvas.height !== frame.displayHeight) {
+          canvas.width = frame.displayWidth;
+          canvas.height = frame.displayHeight;
+        }
+        context.drawImage(frame, 0, 0);
+        $('message').textContent = '';
+      }
+      frame.close();
+      // Tells the server that it may send another frame.
+      if (socket.readyState === WebSocket.OPEN) socket.send(new Uint8Array(1));
+    },
+    error(e) { console.error(e); socket.close(); },
+  });
+  decoder.configure({ codec: 'av01.0.08M.08', optimizeForLatency: true });
+  socket.onmessage = ({ data }) => {
+    if (decoder.state !== 'configured') return;
+    decoder.decode(new EncodedVideoChunk({ type: first ? 'key' : 'delta', timestamp: count++, data }));
+    first = false;
+  };
+  socket.onclose = ({ code }) => {
+    if (decoder.state !== 'closed') decoder.close();
+    if (socket !== video) return;
+    if (code === 4001) $('message').textContent = '別の画面で開かれました。再読み込みするとこちらに戻ります。';
+    else videoTimer = setTimeout(connectVideo, 1000);
+  };
 }
 let resizeTimer;
 new ResizeObserver(() => { clearTimeout(resizeTimer); resizeTimer = setTimeout(resize, 200); }).observe(view);
@@ -155,7 +202,7 @@ setInterval(async () => {
 }, 1000);
 
 function connect() {
-  ws = new WebSocket(location.href.replace(/^http/, 'ws').replace(/[?#].*/, '') + 'ws');
+  ws = new WebSocket(BASE + 'ws');
   ws.onopen = () => call('Target.setDiscoverTargets', { discover: true });
   ws.onmessage = ({ data }) => {
     const msg = JSON.parse(data);
@@ -170,32 +217,39 @@ function connect() {
     setTimeout(connect, 1000);
   };
 }
-connect();
+(async () => {
+  const support = window.VideoDecoder && await VideoDecoder.isConfigSupported({ codec: 'av01.0.08M.08' });
+  if (support?.supported) connect();
+  else $('message').textContent = 'このブラウザはAV1の再生に対応していません。最新のChromeで開いてください。';
+})();
 
 const modifiers = e => e.altKey | e.ctrlKey << 1 | e.metaKey << 2 | e.shiftKey << 3;
-const BUTTONS = ['left', 'middle', 'right'];
-function mouse(type, e, extra) {
-  const r = image.getBoundingClientRect();
-  send('Input.dispatchMouseEvent', {
-    type, modifiers: modifiers(e), buttons: e.buttons,
-    x: (e.clientX - r.left) * width / r.width, y: (e.clientY - r.top) * height / r.height, ...extra,
-  });
+function position(e) {
+  const r = canvas.getBoundingClientRect();
+  return { x: Math.round((e.clientX - r.left) * width / r.width), y: Math.round((e.clientY - r.top) * height / r.height) };
 }
-image.onmousedown = e => {
+function mouse(type, e) {
+  if (video?.readyState !== WebSocket.OPEN) return;
+  video.send(JSON.stringify({ type, ...position(e), button: e.button, modifiers: modifiers(e) }));
+}
+canvas.onpointerdown = e => {
+  if (e.button > 2) return;
   e.preventDefault(); keys.focus();
-  mouse('mousePressed', e, { button: BUTTONS[e.button], clickCount: e.detail });
+  canvas.setPointerCapture(e.pointerId);
+  mouse('down', e);
 };
-image.onmouseup = e => mouse('mouseReleased', e, { button: BUTTONS[e.button], clickCount: e.detail });
+canvas.onmousedown = e => e.preventDefault();
+canvas.onpointerup = e => { if (e.button <= 2) mouse('up', e); };
 let lastMove = 0;
-image.onmousemove = e => {
-  if (e.timeStamp - lastMove < 30) return;
+canvas.onpointermove = e => {
+  if (e.timeStamp - lastMove < 16) return;
   lastMove = e.timeStamp;
-  mouse('mouseMoved', e, { button: e.buttons & 1 ? 'left' : 'none' });
+  mouse('move', e);
 };
-image.oncontextmenu = e => e.preventDefault();
-image.addEventListener('wheel', e => {
+canvas.oncontextmenu = e => e.preventDefault();
+canvas.addEventListener('wheel', e => {
   e.preventDefault();
-  mouse('mouseWheel', e, { deltaX: e.deltaX, deltaY: e.deltaY });
+  send('Input.dispatchMouseEvent', { type: 'mouseWheel', ...position(e), modifiers: modifiers(e), deltaX: e.deltaX, deltaY: e.deltaY });
 }, { passive: false });
 
 function key(type, e) {
