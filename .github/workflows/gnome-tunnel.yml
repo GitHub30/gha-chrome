@@ -19,9 +19,14 @@ jobs:
       GNOME: "1"
       DBUS_SESSION_BUS_ADDRESS: unix:path=/run/user/1001/bus
     steps:
-      - uses: actions/checkout@v5
-        with:
-          persist-credentials: false
+      - name: Get the scripts, which is faster than with actions/checkout
+        run: |
+          git init -q
+          for _ in 1 2 3; do
+            git fetch -q --depth 1 "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "$GITHUB_SHA" && break
+            sleep 1
+          done
+          git checkout -q FETCH_HEAD
       - name: Start viewer and tunnel
         id: tunnel
         background: true
