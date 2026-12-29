@@ -136,18 +136,20 @@ function checkRun({ user }, repo, id) {
 
 const api = {
   // Returns { wait: true } while the fork is being created; then the page asks again.
-  async start(session, { workflow, password, language }) {
-    if (!WORKFLOWS.includes(workflow) || !/^[0-9a-f]{32}$/.test(password) || !/^[\w-]{0,35}$/.test(language ?? '')) throw new Failure(400, { error: 'bad request' });
+  async start(session, { workflow, password, language, minutes }) {
+    if (!WORKFLOWS.includes(workflow) || !/^[0-9a-f]{32}$/.test(password) || !/^[\w-]{0,35}$/.test(language ?? '') || !/^\d{0,3}$/.test(minutes ?? '')) throw new Failure(400, { error: 'bad request' });
     const { token } = session;
     const repo = await repository(session);
     const actions = `/repos/${repo.name}/actions`;
-    let inputs = { password, ...language && { language } }, outdated = false;
+    const inputs = { password, ...language && { language }, ...minutes && { minutes } };
+    let outdated = false;
     const send = () => github(`${actions}/workflows/${workflow}/dispatches`, token, 'POST', { ref: 'main', inputs, return_run_details: true });
     const dispatch = async () => {
       const res = await send();
-      if (res.status !== 422 || !inputs.language || !/unexpected inputs/i.test(res.message)) return res;
-      // An older fork, which does not know this input.
-      inputs = { password };
+      // An older fork does not know all inputs. GitHub says: Unexpected inputs provided: ["language", "minutes"]
+      const unknown = res.status === 422 && /unexpected inputs/i.test(res.message) ? ['language', 'minutes'].filter(name => inputs[name] && res.message.includes(`"${name}"`)) : [];
+      if (!unknown.length) return res;
+      for (const name of unknown) delete inputs[name];
       outdated = true;
       return send();
     };
@@ -163,7 +165,7 @@ const api = {
       }
     }
     if (!run.ok) throw refused(run, 'start');
-    return { repo: repo.name, id: run.data.workflow_run_id, outdated };
+    return { repo: repo.name, id: run.data.workflow_run_id, outdated, minutes: Number(inputs.minutes || (outdated ? 10 : 60)) };
   },
   async status(session, { repo, id }) {
     const path = checkRun(session, repo, id);

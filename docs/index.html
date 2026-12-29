@@ -40,6 +40,9 @@
   #languages button { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 40px; padding: 6px 10px; border: 0; font-size: 14px; text-align: left }
   #languages button:hover, #languages [aria-current=true] { background: var(--bg) }
   #language img { width: 24px; height: 18px; border-radius: 2px; box-shadow: 0 0 0 1px #0002 }
+  #limit { display: flex; align-items: center; gap: 10px; margin-top: 20px }
+  select { min-height: 40px; padding: 6px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--card); color: inherit; font: inherit; font-size: 14px }
+  .cards { margin-top: 12px }
   #runs { margin-top: 24px }
   #runs a { overflow-wrap: anywhere }
   #list { display: grid; gap: 2px; margin: 0; padding: 0; list-style: none }
@@ -51,7 +54,9 @@
 <main>
   <header><details id="language"><summary></summary><div id="languages"></div></details></header>
   <h1>Chrome and Ubuntu in your browser</h1>
-  <p class="dim">Creates an environment for testing with GitHub Actions and opens it in a new tab. It ends by itself after about 10 minutes, and everything in it is deleted.</p>
+  <p class="dim">Creates an environment for testing with GitHub Actions and opens it in a new tab. It ends by itself after the time limit, and everything in it is deleted.</p>
+
+  <p id="limit"><label for="minutes">Time limit</label> <select id="minutes"></select></p>
 
   <div class="cards">
     <section class="card" data-workflow="chrome-tunnel.yml">
@@ -141,6 +146,15 @@ renderers.push(() => {
   summary.replaceChildren(...flag(entry));
   summary.ariaLabel = `${t('Language')}: ${entry[2]}`;
 });
+for (const minutes of [10, 30, 60, 120, 180, 300]) {
+  const option = new Option('', minutes);
+  const [value, unit] = minutes < 60 ? [minutes, 'minute'] : [minutes / 60, 'hour'];
+  renderers.push(() => { option.textContent = new Intl.NumberFormat(language, { style: 'unit', unit, unitDisplay: 'long' }).format(value); });
+  $('minutes').append(option);
+}
+$('minutes').value = store.get('minutes') || 60;
+$('minutes').onchange = e => store.set('minutes', Number(e.target.value));
+
 const render = () => renderers.forEach(f => f());
 addEventListener('click', e => { if (!$('language').contains(e.target)) $('language').open = false; });
 addEventListener('keydown', e => {
@@ -232,7 +246,7 @@ for (const card of document.querySelectorAll('.card[data-workflow]')) {
   const [open, stop] = card.querySelectorAll('button');
   const status = card.querySelector('.status');
   const label = open.textContent;
-  let run = store.get(workflow);  // { repo, id, password, started, host, outdated }
+  let run = store.get(workflow);  // { repo, id, password, started, host, outdated, minutes }
   let timer, turn = 0, expired = false;
   let openWhenReady = false, blocked = false;
   let message = () => '', options = {};
@@ -299,11 +313,11 @@ for (const card of document.querySelectorAll('.card[data-workflow]')) {
           reloadRuns();
         }
         const since = Date.parse(now.since);
-        const left = since && Math.max(1, Math.ceil(10 - (Date.now() - since) / 60000));
+        const left = since && Math.max(1, Math.ceil((run.minutes || 60) - (Date.now() - since) / 60000));
         const { outdated, repo } = run;
         show(() => [t('Ready.'), left && t('Ends in about {} min.', left),
           blocked && t('Your browser blocked the new tab. Press "Open", and allow pop-ups for this page so that it opens by itself next time.'),
-          outdated && t('Your fork is outdated, so it does not know your language. Press "Sync fork" on its page.')].filter(Boolean).join(' '),
+          outdated && t('Your fork is outdated, so the language or the time limit has no effect. Press "Sync fork" on its page.')].filter(Boolean).join(' '),
         outdated ? { url: `https://github.com/${repo}`, link: 'Open the fork' } : {});
         wait = 15000;
       } else {
@@ -346,7 +360,7 @@ for (const card of document.querySelectorAll('.card[data-workflow]')) {
     show(() => t('Asking GitHub…'));
     try {
       let result;
-      while ((result = await api('start', { workflow, password: run.password, language: environmentLanguage() })).wait) {
+      while ((result = await api('start', { workflow, password: run.password, language: environmentLanguage(), minutes: $('minutes').value })).wait) {
         show(() => t('Forking to your account…'));
         await sleep(3000);
       }
