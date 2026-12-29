@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="ja">
+<html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-visual">
 <title>Remote Chrome</title>
@@ -43,24 +43,64 @@
     padding: 0; border-radius: 8px 8px 0 0; font-size: 10px; opacity: .5 }
   :fullscreen #bar.open + #handle { bottom: 33px }
 </style>
-<div id="view"><textarea id="keys" aria-label="キー入力" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false"></textarea><canvas id="screen" aria-label="Chromeの画面"></canvas><p id="message" role="status">起動しています…</p></div>
+<div id="view"><textarea id="keys" aria-label="Keyboard input" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false"></textarea><canvas id="screen" aria-label="Remote screen"></canvas><p id="message" role="status">Starting…</p></div>
 <div id="bar">
-  <span id="route" title="接続方式と往復の遅延"></span>
-  <button type="button" id="close" hidden>× ウィンドウを閉じる</button>
-  <select id="size" aria-label="画面サイズ">
-    <option value="">ウィンドウに合わせる</option>
+  <span id="route" title="Connection and round-trip delay"></span>
+  <button type="button" id="close" hidden>× Close window</button>
+  <select id="size" aria-label="Screen size">
+    <option value="">Fit the window</option>
     <option>1920x1080</option>
     <option>1280x720</option>
   </select>
-  <button type="button" id="keyboard" aria-label="キーボード">⌨<span class="label"> キーボード</span></button>
-  <button type="button" id="sound" aria-label="音声をミュート" title="音声">🔊</button>
-  <button type="button" id="microphone" aria-label="マイク" aria-pressed="false" title="マイク">🎤<span class="label"> マイク</span></button>
-  <button type="button" id="fullscreen" aria-label="全画面" hidden>⛶<span class="label"> 全画面</span></button>
+  <button type="button" id="keyboard" aria-label="Keyboard">⌨<span class="label"> Keyboard</span></button>
+  <button type="button" id="sound" aria-label="Mute" title="Sound">🔊</button>
+  <button type="button" id="microphone" aria-label="Microphone" aria-pressed="false" title="Microphone">🎤<span class="label"> Microphone</span></button>
+  <button type="button" id="fullscreen" aria-label="Full screen" hidden>⛶<span class="label"> Full screen</span></button>
 </div>
-<button type="button" id="handle" aria-label="操作バーを開閉">▲</button>
+<button type="button" id="handle" aria-label="Open or close the bar">▲</button>
 <div id="mark" aria-hidden="true">›</div>
 <div id="toast" role="status"></div>
 <script>
+// The page is in English, or in Japanese if the browser is.
+const JAPANESE = {
+  'Keyboard input': 'キー入力',
+  'Remote screen': 'Chromeの画面',
+  'Starting…': '起動しています…',
+  'Connection and round-trip delay': '接続方式と往復の遅延',
+  '× Close window': '× ウィンドウを閉じる',
+  'Screen size': '画面サイズ',
+  'Fit the window': 'ウィンドウに合わせる',
+  'Open or close the bar': '操作バーを開閉',
+  'Opened somewhere else. Reload to continue here.': '別の画面で開かれました。再読み込みするとこちらに戻ります。',
+  'WebRTC was lost, so back to WebSocket (through the tunnel)': 'WebRTCが切れたため、WebSocket(トンネル経由)に戻しました',
+  'Unmute': '音声のミュートを解除',
+  'Mute': '音声をミュート',
+  'The microphone is on. Press again to turn it off.': 'マイクをオンにしました。もう一度押すとオフになります。',
+  'The microphone is not allowed. Allow it with the icon left of the address.': 'マイクが許可されていません。アドレスバーの左のアイコンから許可してください。',
+  'No microphone found.': 'マイクが見つかりません。',
+  "This browser can't play AV1. Open this in the latest Chrome.": 'このブラウザはAV1の再生に対応していません。最新のChromeで開いてください。',
+  'Leave full screen': '全画面を終了',
+  'Full screen': '全画面',
+  'Keyboard': 'キーボード',
+  'Microphone': 'マイク',
+  'Sound': '音声',
+  'Connected directly with WebRTC': 'WebRTCで直接接続しました',
+  'Connected with WebSocket (through the tunnel). No WebRTC:': 'WebSocket(トンネル経由)で接続中です。WebRTCは未接続:',
+  'The microphone does not work:': 'マイクを使えません:',
+};
+const japanese = navigator.language.startsWith('ja');
+const t = text => japanese && JAPANESE[text.trim()] ? text.replace(text.trim(), JAPANESE[text.trim()]) : text;
+function translate() {
+  if (!japanese) return;
+  document.documentElement.lang = 'ja';
+  const texts = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  while (texts.nextNode()) if (!texts.currentNode.parentElement.closest('script, style')) texts.currentNode.data = t(texts.currentNode.data);
+  for (const element of document.querySelectorAll('[aria-label], [title]')) {
+    for (const name of ['aria-label', 'title']) if (element.hasAttribute(name)) element.setAttribute(name, t(element.getAttribute(name)));
+  }
+}
+translate();
+
 const $ = id => document.getElementById(id);
 const view = $('view'), canvas = $('screen'), keys = $('keys');
 const MIN_WIDTH = 500, MAX_WIDTH = 1920, MAX_HEIGHT = 2160; // Size of the virtual display.
@@ -104,7 +144,7 @@ function connectVideo() {
   const link = video = new VideoLink();
   link.closed.then(code => {
     if (link !== video) return;
-    if (code === 4001) $('message').textContent = '別の画面で開かれました。再読み込みするとこちらに戻ります。';
+    if (code === 4001) $('message').textContent = t('Opened somewhere else. Reload to continue here.');
     else videoTimer = setTimeout(connectVideo, 1000);
   });
 }
@@ -220,13 +260,13 @@ class VideoLink {
   async announceDirect(peer) {
     const stats = [...(await peer.getStats()).values()];
     const rtt = stats.find(s => s.type === 'candidate-pair' && s.nominated && s.currentRoundTripTime !== undefined)?.currentRoundTripTime;
-    if (this === video) announce('WebRTC', `WebRTCで直接接続しました${rtt === undefined ? '' : `(往復 ${Math.round(rtt * 1000)} ms)`}`);
+    if (this === video) announce('WebRTC', t('Connected directly with WebRTC') + (rtt === undefined ? '' : ` (${Math.round(rtt * 1000)} ms)`));
   }
 
   stayOnTunnel(reason) {
     if (this.moved || !this.peer) return;
     console.info('No direct connection:', reason);
-    announce('WebSocket', `WebSocket(トンネル経由)で接続中です。WebRTCは未接続: ${reason}`);
+    announce('WebSocket', t('Connected with WebSocket (through the tunnel). No WebRTC:') + ' ' + reason);
     this.peer.close();
     this.peer = undefined;
     // The server may still be installing its part, or a packet was lost.
@@ -238,7 +278,7 @@ class VideoLink {
     if (this !== video) return;
     if (!this.moved) return this.stayOnTunnel('failed');
     directRetryAt = Date.now() + 30000;
-    announce('WebSocket', 'WebRTCが切れたため、WebSocket(トンネル経由)に戻しました');
+    announce('WebSocket', t('WebRTC was lost, so back to WebSocket (through the tunnel)'));
     connectVideo();
   }
 
@@ -375,7 +415,7 @@ for (const type of ['pointerup', 'keydown']) addEventListener(type, () => speake
 $('sound').onclick = () => {
   speaker.muted = !speaker.muted;
   $('sound').textContent = speaker.muted ? '🔇' : '🔊';
-  $('sound').ariaLabel = speaker.muted ? '音声のミュートを解除' : '音声をミュート';
+  $('sound').ariaLabel = speaker.muted ? t('Unmute') : t('Mute');
   focusKeys();
 };
 
@@ -406,11 +446,11 @@ $('microphone').onclick = async () => {
   else {
     try {
       await microphone.start();
-      toast('マイクをオンにしました。もう一度押すとオフになります。');
+      toast(t('The microphone is on. Press again to turn it off.'));
     } catch (e) {
       microphone.stop();
-      toast(e.name === 'NotAllowedError' ? 'マイクが許可されていません。アドレスバーの左のアイコンから許可してください。'
-        : e.name === 'NotFoundError' ? 'マイクが見つかりません。' : `マイクを使えません: ${e.message}`);
+      toast(e.name === 'NotAllowedError' ? t('The microphone is not allowed. Allow it with the icon left of the address.')
+        : e.name === 'NotFoundError' ? t('No microphone found.') : `${t('The microphone does not work:')} ${e.message}`);
     }
   }
   microphone.show();
@@ -425,7 +465,7 @@ $('size').onchange = () => { layout(); resize(); focusKeys(); };
 (async () => {
   const support = window.VideoDecoder && await VideoDecoder.isConfigSupported({ codec: 'av01.0.08M.08' });
   if (support?.supported) resize();
-  else $('message').textContent = 'このブラウザはAV1の再生に対応していません。最新のChromeで開いてください。';
+  else $('message').textContent = t("This browser can't play AV1. Open this in the latest Chrome.");
 })();
 
 const send = event => video?.send(JSON.stringify(event));
@@ -532,7 +572,7 @@ $('fullscreen').onclick = async () => {
   navigator.keyboard?.lock?.().catch(() => {});
 };
 document.onfullscreenchange = () => {
-  const label = document.fullscreenElement ? '全画面を終了' : '全画面';
+  const label = document.fullscreenElement ? t('Leave full screen') : t('Full screen');
   $('fullscreen').lastElementChild.textContent = ` ${label}`;
   $('fullscreen').ariaLabel = label;
   if (hasMouse) peek();

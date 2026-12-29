@@ -3,13 +3,14 @@
 # Usage: bash viewer/install.sh gnome|sound
 # Unpacks the packages in parallel without their install scripts, which takes a fifth of the time that
 # apt needs. apt does not know about them afterwards, which is fine for a runner that is thrown away.
+. "$GITHUB_WORKSPACE/viewer/language.sh"
 packages=(pipewire pipewire-pulse wireplumber libpulse0)
 if [ "$1" = gnome ]; then
   packages+=(
     gnome-shell ubuntu-session ubuntu-settings ubuntu-wallpapers fonts-ubuntu
     gnome-shell-extension-ubuntu-dock gnome-shell-extension-appindicator gir1.2-dbusmenu-glib-0.4
     yaru-theme-gnome-shell yaru-theme-gtk yaru-theme-icon adwaita-icon-theme librsvg2-common
-    gnome-settings-daemon libgl1-mesa-dri at-spi2-core xdg-user-dirs language-pack-ja language-pack-gnome-ja
+    gnome-settings-daemon libgl1-mesa-dri at-spi2-core xdg-user-dirs
     nautilus ptyxis gnome-text-editor gnome-calculator resources gnome-control-center network-manager
     libeatmydata1 python3-gi gstreamer1.0-pipewire gstreamer1.0-tools gstreamer1.0-plugins-base
   )
@@ -26,9 +27,9 @@ if [ "$1" = gnome ]; then
   for file in /usr/lib/x86_64-linux-gnu/libgallium-*.so; do
     cat "$file" $(ldd "$file" | awk '/libLLVM/ { print $3 }') > /dev/null
   done &
-  # The image can make the Japanese locale, but does not have it.
-  sudo locale-gen ja_JP.UTF-8 > /dev/null &
-  locale=$!
+  # The image can make every locale, but only has the English one.
+  sudo locale-gen "$locale.UTF-8" > /dev/null &
+  locale_gen=$!
 fi
 
 # Downloads what ../parts lists and ../done does not, and writes the name of each file that is complete.
@@ -58,6 +59,15 @@ join_parts() {
   done
 }
 
+# Adds the translations, if there are any for the language.
+add_language_pack() {
+  local pack
+  [ "$1" = gnome ] && [ -n "$language_pack" ] || return 0
+  for pack in "language-pack-$language_pack" "language-pack-gnome-$language_pack"; do
+    if apt-cache "${options[@]}" show "$pack" > /dev/null 2>&1; then packages+=("$pack"); fi
+  done
+}
+
 unpack() {
   set -o pipefail
   mkdir -p "$RUNNER_TEMP/debs" "$RUNNER_TEMP/lists/partial" && cd "$RUNNER_TEMP/debs" || return
@@ -75,6 +85,7 @@ EOF
     -o "Dir::State::lists=$RUNNER_TEMP/lists" -o Dir::Cache::pkgcache= -o Dir::Cache::srcpkgcache= -o Acquire::Languages=none
     -o Acquire::IndexTargets::deb::CNF::DefaultEnabled=false -o Acquire::IndexTargets::deb::DEP-11::DefaultEnabled=false)
   sudo apt-get update -qq "${options[@]}" || return
+  add_language_pack "$1"
   # Lines of: 'URL' file size SHA256:hash. The hashes come from the signed package lists.
   apt-get install "${options[@]}" -o Acquire::ForceHash=SHA256 -y -qq --no-install-recommends --print-uris "${packages[@]}" > ../uris &&
     sed -E "s#.* ([^ ]+) [0-9]+ SHA256:([0-9a-f]{64})\$#\2  \1#" ../uris > ../sums || return
@@ -111,7 +122,9 @@ EOF
 if ! (unpack "$1"); then
   echo "::warning::Installing with apt instead, which is slower"
   sudo apt-get update -qq
+  options=()
+  add_language_pack "$1"
   sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends "${packages[@]}" > "$RUNNER_TEMP/apt.log" 2>&1 ||
     { tail -20 "$RUNNER_TEMP/apt.log"; exit 1; }
 fi
-[ "$1" != gnome ] || wait $locale
+[ "$1" != gnome ] || wait $locale_gen

@@ -4,7 +4,8 @@
 unset DISPLAY
 export GSK_RENDERER=cairo  # Without a GPU, programs open faster than with OpenGL.
 export GIO_USE_NETWORK_MONITOR=netlink  # NetworkManager would tell programs that they are offline.
-export LANG=ja_JP.UTF-8 LANGUAGE=ja XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=ubuntu:GNOME XDG_SESSION_CLASS=user \
+. "$GITHUB_WORKSPACE/viewer/language.sh"
+export LANG=$locale.UTF-8 LANGUAGE=$languages XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=ubuntu:GNOME XDG_SESSION_CLASS=user \
   XDG_SESSION_DESKTOP=ubuntu DESKTOP_SESSION=ubuntu GNOME_SHELL_SESSION_MODE=ubuntu XDG_MENU_PREFIX=gnome- \
   XDG_CONFIG_DIRS=/etc/xdg/xdg-ubuntu:/etc/xdg \
   XDG_DATA_DIRS=/usr/share/ubuntu:/usr/share/gnome:/usr/local/share:/usr/share
@@ -52,4 +53,4 @@ if ! timeout 40 systemctl --user start desktop; then
 fi
 sudo systemctl start --no-block NetworkManager
 # Chrome opens faster once its files were read.
-cat /opt/google/chrome/{chrome,*.pak,icudtl.dat,locales/ja.pak} > /dev/null 2>&1 &
+cat /opt/google/chrome/{chrome,*.pak,icudtl.dat,locales/$language*.pak} > /dev/null 2>&1 &
