@@ -3,7 +3,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="referrer" content="no-referrer">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; connect-src https://api.github.com; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; connect-src https://gha-chrome.6j.workers.dev; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:">
 <title>gha-chrome</title>
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><rect width='16' height='12' y='1' rx='2' fill='%232f6fdb'/><path d='M6 4l5 3-5 3z' fill='white'/><path d='M4 15h8' stroke='%232f6fdb' stroke-width='2'/></svg>">
 <style>
@@ -26,14 +26,13 @@
   button { min-height: 44px; padding: 8px 18px; border: 1px solid var(--line); border-radius: 8px; background: none; color: inherit; font: inherit; cursor: pointer }
   button.main { flex: 1; border-color: var(--main); background: var(--main); color: #fff; font-weight: 600 }
   button:disabled { opacity: .55; cursor: default }
-  input { flex: 1; min-width: 0; min-height: 44px; padding: 8px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: inherit; font: inherit }
   :focus-visible { outline: 3px solid var(--main); outline-offset: 2px }
-  ol { margin: 8px 0; padding-left: 22px }
-  form { display: flex; gap: 8px }
+  ul { margin: 0; padding-left: 22px }
+  #logout { min-height: 0; padding: 2px 10px; font-size: 14px }
 </style>
 <main>
   <h1>ブラウザで使うChromeとUbuntu</h1>
-  <p class="dim">ボタンを押すとGitHub Actionsで環境を作り、準備ができたらこのタブで開きます。約10分で自動的に終わり、中のデータは消えます。</p>
+  <p class="dim">動作確認用の環境をGitHub Actionsで作り、準備ができたらこのタブで開きます。約10分で自動的に終わり、中のデータは消えます。</p>
 
   <div class="cards">
     <section class="card" data-workflow="chrome-tunnel.yml">
@@ -50,70 +49,92 @@
     </section>
   </div>
 
-  <section class="card" id="setup" hidden>
-    <h2>最初に1回だけ: トークンを登録</h2>
-    <ol>
-      <li><a id="create" target="_blank" rel="noopener">GitHubでトークンを作る</a>（名前や権限は入力済みです）</li>
-      <li>「Repository access」で「Only select repositories」を選び、<b id="repo"></b> だけを選ぶ</li>
-      <li>「Permissions」が Actions: Read and write だけになっているのを確かめて作成し、下に貼り付ける</li>
-    </ol>
-    <form><input id="token" type="password" placeholder="github_pat_…" aria-label="トークン" autocomplete="off" required><button class="main" style="flex:none">登録</button></form>
-    <p class="dim">トークンはこのブラウザにだけ保存し、GitHub以外には送りません。共用のパソコンでは登録しないでください。</p>
+  <section class="card" id="intro">
+    <h2>最初に1回だけ: GitHubでログイン</h2>
+    <p class="dim">ボタンを押すとGitHubの画面に移ります。許可すると、<a href="https://github.com/GitHub30/gha-chrome">このリポジトリ</a>をあなたのアカウントに自動でフォークし、そこのGitHub Actionsで動かします。</p>
+    <ul>
+      <li>インストール先を聞かれたら「All repositories」を選んでください。これから作るフォークも対象にするためです。</li>
+      <li>フォークには「Administration」の権限が必要です。リポジトリの設定も変えられる強い権限ですが、このページが行うのは、フォークの作成と、その中での起動・状態確認・停止だけです。</li>
+      <li>使い終わったら<a href="https://github.com/settings/installations">GitHubの設定</a>からいつでも取り消せます。</li>
+      <li>GitHub Actionsは、<a href="https://docs.github.com/en/site-policy/github-terms/github-terms-for-additional-products-and-features#actions">規約</a>で開発やテスト以外に使えません。動作確認にだけ使ってください。</li>
+    </ul>
   </section>
 
-  <p class="dim"><a id="actions">Actionsの画面から手動で起動</a><span id="registered" hidden> ・ <button id="forget" style="min-height:0;padding:2px 10px;font-size:14px">登録したトークンを消す</button></span></p>
+  <p class="dim" id="account" hidden><b id="user"></b> でログイン中 ・ <button id="logout">ログアウト</button></p>
 </main>
 <script>
-// Starts the workflows with GitHub's API and opens the result. A fork's page starts the fork's workflows.
-const onPages = location.hostname.endsWith('.github.io');
-const REPO = onPages ? location.hostname.split('.')[0] + '/' + location.pathname.split('/')[1] : 'GitHub30/gha-chrome';
+// Starts the workflows through worker/index.js and opens the result.
+const WORKER = 'https://gha-chrome.6j.workers.dev';
 const $ = id => document.getElementById(id);
 const store = {
-  get: key => JSON.parse(localStorage.getItem(REPO + ' ' + key)),
-  set: (key, value) => localStorage.setItem(REPO + ' ' + key, JSON.stringify(value)),
-  remove: key => localStorage.removeItem(REPO + ' ' + key),
+  get: key => JSON.parse(localStorage.getItem('gha-chrome ' + key)),
+  set: (key, value) => localStorage.setItem('gha-chrome ' + key, JSON.stringify(value)),
+  remove: key => localStorage.removeItem('gha-chrome ' + key),
 };
-let afterSetup;
+const random = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('');
+const sleep = ms => new Promise(done => setTimeout(done, ms));
 
-async function api(path, body) {
-  const token = store.get('token');
-  const res = await fetch(`https://api.github.com/repos/${REPO}/actions/${path}`, {
-    method: body ? 'POST' : 'GET',
-    body: body && JSON.stringify(body),
-    cache: 'no-store',  // Otherwise the browser repeats an answer for a minute.
-    headers: { accept: 'application/vnd.github+json', ...token && { authorization: 'Bearer ' + token } },
+async function api(name, body) {
+  const res = await fetch(`${WORKER}/api/${name}`, {
+    method: 'POST',
+    body: JSON.stringify(body),
+    headers: { 'content-type': 'application/json', authorization: 'Bearer ' + store.get('session')?.session },
   });
-  if (!res.ok) throw Object.assign(new Error(`GitHubのエラー (${res.status})`), { status: res.status });
-  return res.status === 204 ? null : res.json();
+  const data = await res.json();
+  if (!res.ok) throw Object.assign(new Error(data.error), data, { status: res.status });
+  return data;
 }
 
-function showSetup(show) {
-  $('setup').hidden = !show;
-  $('registered').hidden = !store.get('token');
+// Comes back to this page with the session after the #, and continues with starting the workflow.
+function login(workflow, install) {
+  const nonce = random();
+  sessionStorage.setItem('gha-chrome login', JSON.stringify({ nonce, workflow }));
+  location.href = `${WORKER}/login?nonce=${nonce}` + (install ? '&install' : '');
 }
+
+function showAccount() {
+  const session = store.get('session');
+  $('intro').hidden = !!session;
+  $('account').hidden = !session;
+  $('user').textContent = session?.user || '';
+}
+
+const LOGIN_ERRORS = {
+  denied: 'GitHubでの許可が取り消されました。',
+  install: 'GitHub Appがインストールされていません。もう一度押して、あなたのアカウントにインストールしてください。',
+};
+const answer = new URLSearchParams(location.hash.slice(1));
+const pending = JSON.parse(sessionStorage.getItem('gha-chrome login'));
+if (location.hash) history.replaceState(null, '', location.pathname);
+sessionStorage.removeItem('gha-chrome login');
+localStorage.removeItem('github30/gha-chrome token');  // An earlier version kept one.
+// Without the right nonce, someone else could have signed the visitor in to another account.
+const answered = !!pending && answer.get('nonce') === pending.nonce;
+if (answered && answer.get('session')) store.set('session', { session: answer.get('session'), user: answer.get('user') });
 
 for (const card of document.querySelectorAll('.card[data-workflow]')) {
   const workflow = card.dataset.workflow;
   const [open, stop] = card.querySelectorAll('button');
   const status = card.querySelector('.status');
   const label = open.textContent;
-  let run = store.get(workflow);  // { id, password, started, host, opened }
-  let timer, turn = 0;
+  let run = store.get(workflow);  // { repo, id, password, started, host, opened }
+  let timer, turn = 0, expired = false;
 
   // The password is part of the address, so that nobody has to type it.
   const go = () => { location.href = `https://${run.host}/${run.password}/`; };
 
-  function show(text, { bad, url } = {}) {
+  function show(text, { bad, url, relogin, link = 'ログを見る' } = {}) {
     status.textContent = text;
     status.classList.toggle('bad', !!bad);
     if (url) {
       const a = document.createElement('a');
       a.href = url;
-      a.textContent = 'ログを見る';
+      a.textContent = link;
       status.append(' ', a);
     }
-    open.textContent = run?.ready ? '開く' : label;
-    open.disabled = !!run && !run.ready;
+    expired = !!relogin;
+    open.textContent = expired ? 'ログイン' : run?.ready ? '開く' : label;
+    open.disabled = !!run && !run.ready && !expired;
     stop.hidden = !run?.id;
   }
 
@@ -129,22 +150,20 @@ for (const card of document.querySelectorAll('.card[data-workflow]')) {
     const { id } = run, mine = ++turn;
     let wait = 2500;
     try {
-      const [{ jobs: [job] }, { artifacts }] = await Promise.all([api(`runs/${id}/jobs`), run.host ? { artifacts: [] } : api(`runs/${id}/artifacts`)]);
+      const now = await api('status', { repo: run.repo, id: String(id) });
       if (mine !== turn || run?.id !== id) return;
-      const step = name => job?.steps?.find(s => s.name.startsWith(name));
-      // The workflow publishes its address as the name of an artifact, as logs can't be read while it runs.
-      run.host ??= artifacts.map(a => a.name).find(name => /^[a-z0-9-]+\.trycloudflare\.com$/.test(name));
-      run.ready = !!run.host && step('Check until')?.conclusion === 'success';
+      run.host = now.host;
+      run.ready = now.ready;
       const seconds = Math.round((Date.now() - run.started) / 1000);
-      if (job?.status === 'completed') {
-        return job.conclusion === 'failure' ? end('起動できませんでした。', { bad: true, url: job.html_url }) : end('終了しました。');
+      if (now.state === 'completed') {
+        return now.conclusion === 'failure' ? end('起動できませんでした。', { bad: true, url: now.url }) : end('終了しました。');
       }
       if (run.ready) {
-        const since = Date.parse(step('Keep tunnel')?.started_at);
+        const since = Date.parse(now.since);
         show('使えます。' + (since ? `あと約${Math.max(1, Math.ceil(10 - (Date.now() - since) / 60000))}分で終わります。` : ''));
         wait = 15000;
       } else {
-        show((!job || job.status !== 'in_progress' ? 'ランナーの空きを待っています…'
+        show((now.state !== 'in_progress' ? 'ランナーの空きを待っています…'
           : run.host ? 'アドレスが使えるようになるのを待っています。数分かかることもあります…'
           : '環境を作っています…') + ` (${seconds}秒)`);
       }
@@ -155,7 +174,7 @@ for (const card of document.querySelectorAll('.card[data-workflow]')) {
     } catch (e) {
       if (mine !== turn || run?.id !== id) return;
       if (e.status === 404) return end('前回の実行は見つかりませんでした。');
-      if (e.status === 401) return failed(e);
+      if (e.status === 401) return show('ログインの期限が切れました。もう一度ログインすると続きから使えます。', { bad: true, relogin: true });
       show('GitHubに接続できません。やり直しています…', { bad: true });
       wait = 10000;
     }
@@ -163,36 +182,47 @@ for (const card of document.querySelectorAll('.card[data-workflow]')) {
   }
 
   function failed(e) {
-    if (![401, 403, 404].includes(e.status)) return end(e.status ? e.message : 'GitHubに接続できませんでした。', { bad: true });
-    end('トークンが使えません。期限切れか、権限が足りないようです。登録し直してください。', { bad: true });
-    afterSetup = null;
-    showSetup(true);
+    if (e.status === 401) {
+      store.remove('session');
+      showAccount();
+      if (answered) return end('ログインできませんでした。もう一度試してください。', { bad: true });
+      end('');
+      return login(workflow);
+    }
+    const detail = e.detail ? ` (${e.detail})` : '';
+    if (e.error === 'install') {
+      end('フォークを使う権限がありません。「All repositories」を選んで保存し、もう一度起動してください。', { bad: true, url: 'https://github.com/settings/installations', link: 'GitHubの設定を開く' });
+    } else if (e.error === 'enable') {
+      end('フォークのActionsが無効です。開いた画面で「I understand my workflows, go ahead and enable them」を押し、もう一度起動してください。' + detail, { bad: true, url: e.url, link: 'フォークのActionsを開く' });
+    } else {
+      end(({ fork: 'フォークできませんでした。', start: 'ワークフローを起動できませんでした。' }[e.error] || 'GitHubのエラーで起動できませんでした。') + detail, { bad: true });
+    }
   }
 
   async function start() {
-    if (!store.get('token')) {
-      afterSetup = start;
-      showSetup(true);
-      return $('token').focus();
-    }
-    const password = Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('');
-    run = { password, started: Date.now() };
+    if (!store.get('session')) return login(workflow);
+    run = { password: random(), started: Date.now() };
     show('GitHubに頼んでいます…');
     try {
-      run.id = (await api(`workflows/${workflow}/dispatches`, { ref: 'main', inputs: { password }, return_run_details: true })).workflow_run_id;
+      let result;
+      while ((result = await api('start', { workflow, password: run.password })).wait) {
+        show('あなたのアカウントにフォークしています…');
+        await sleep(3000);
+      }
+      Object.assign(run, result);
       store.set(workflow, run);
       check();
     } catch (e) {
-      failed(e);
+      failed(e.error ? e : { error: 'start', detail: '接続エラー' });
     }
   }
 
-  open.onclick = () => run?.ready ? go() : start();
+  open.onclick = () => expired ? login() : run?.ready ? go() : start();
   stop.onclick = async () => {
     const { id } = run;
     stop.disabled = true;
     try {
-      await api(`runs/${id}/cancel`, {});
+      await api('stop', { repo: run.repo, id: String(id) });
       end('停止しました。');
     } catch (e) {
       // 409: It has ended already, or can't be stopped yet.
@@ -205,23 +235,13 @@ for (const card of document.querySelectorAll('.card[data-workflow]')) {
   };
   // Also when the visitor comes back from the opened page.
   addEventListener('pageshow', () => { show(status.textContent); check(); });
+  if (answered && pending.workflow === workflow) {
+    if (answer.get('session')) start();
+    else status.textContent = LOGIN_ERRORS[answer.get('error')] || 'ログインできませんでした。もう一度試してください。';
+  }
 }
 
-$('repo').textContent = REPO.split('/')[1];
-$('actions').href = `https://github.com/${REPO}/actions`;
-$('create').href = 'https://github.com/settings/personal-access-tokens/new?' + new URLSearchParams({
-  name: REPO.split('/')[1].slice(0, 40), description: 'Starts the workflows from ' + location.origin + location.pathname,
-  target_name: REPO.split('/')[0], expires_in: 90, actions: 'write',
-});
-document.querySelector('form').onsubmit = e => {
-  e.preventDefault();
-  store.set('token', $('token').value.trim());
-  $('token').value = '';
-  showSetup(false);
-  afterSetup?.();
-  afterSetup = null;
-};
-$('forget').onclick = () => { store.remove('token'); showSetup(true); };
-showSetup(!store.get('token'));
+$('logout').onclick = () => { store.remove('session'); showAccount(); };
+showAccount();
 </script>
 </html>

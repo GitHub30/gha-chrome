@@ -1,0 +1,7 @@
+name = "gha-chrome"
+main = "index.js"
+compatibility_date = "2026-12-01"
+workers_dev = true
+preview_urls = false
+# The secrets SESSION_KEY and SETUP_KEY are long random texts, see README.md.
+kv_namespaces = [{ binding = "CONFIG", id = "24c1e3e6fc0e4216ba4aadb3573ab870" }]
