@@ -71,11 +71,22 @@ jobs:
       - name: Wait for the tunnel's URL
         wait: tunnel
       - name: Open this URL
+        id: url
         run: |
           url=$(cat "$RUNNER_TEMP/url")
+          echo "host=$(cut -d/ -f3 <<< "$url")" >> "$GITHUB_OUTPUT"
           echo "$url"
           echo "::notice title=GNOME::$url"
           echo "[$url]($url)" >> "$GITHUB_STEP_SUMMARY"
+      - name: Tell the address to docs/index.html, which can't read the log while this runs
+        if: inputs.password
+        background: true
+        continue-on-error: true
+        uses: actions/upload-artifact@v6
+        with:
+          name: ${{ steps.url.outputs.host }}
+          path: ${{ runner.temp }}/url
+          retention-days: 1
       - name: Check until the URL can be opened
         run: bash viewer/check.sh
       - name: Wait for GNOME, the page shows it as soon as it runs
