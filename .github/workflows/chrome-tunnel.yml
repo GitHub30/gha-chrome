@@ -11,6 +11,8 @@ on:
     inputs:
       password:
         description: Password to open the page (optional)
+      language:
+        description: Language, such as ja or pt-BR (optional, otherwise English)
 
 permissions: {}
 
@@ -19,6 +21,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 23
     env:
+      VIEWER_LANGUAGE: ${{ inputs.language }}
       DISPLAY: ":99"
       XDG_RUNTIME_DIR: /run/user/1001
     steps:
@@ -71,6 +74,8 @@ jobs:
         run: |
           # Programs only see the fonts that are complete when they start.
           bash viewer/fonts.sh
+          . viewer/language.sh
+          export languages
           # The viewer controls Chrome completely, so keep it away from the runner's files.
           sudo mkdir -p /etc/opt/chrome/policies/managed
           echo '{"URLBlocklist": ["file://*", "view-source:*", "169.254.169.254"], "BrowserSignin": 0, "DefaultBrowserSettingEnabled": false}' |
@@ -81,7 +86,7 @@ jobs:
           # Closing the last tab quits Chrome, so start it again.
           cat > chrome.sh <<'EOF'
           while :; do
-            LANGUAGE=ja google-chrome --window-position=0,0 --window-size=1920,1080 --no-first-run \
+            LANGUAGE=$languages google-chrome --window-position=0,0 --window-size=1920,1080 --no-first-run \
               --no-default-browser-check --hide-crash-restore-bubble --password-store=basic --remote-debugging-port=9222 \
               --user-data-dir="$RUNNER_TEMP/profile" "https://github.com/$GITHUB_REPOSITORY"
             sleep 1

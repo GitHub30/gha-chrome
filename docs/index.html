@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="ja">
+<html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="referrer" content="no-referrer">
@@ -28,41 +28,106 @@
   button:disabled { opacity: .55; cursor: default }
   :focus-visible { outline: 3px solid var(--main); outline-offset: 2px }
   ul { margin: 0; padding-left: 22px }
-  #logout { min-height: 0; padding: 2px 10px; font-size: 14px }
+  #logout { margin-left: 4px; min-height: 0; padding: 2px 10px; font-size: 14px }
 </style>
 <main>
-  <h1>ブラウザで使うChromeとUbuntu</h1>
-  <p class="dim">動作確認用の環境をGitHub Actionsで作り、新しいタブで開きます。約10分で自動的に終わり、中のデータは消えます。</p>
+  <h1>Chrome and Ubuntu in your browser</h1>
+  <p class="dim">Creates an environment for testing with GitHub Actions and opens it in a new tab. It ends by itself after about 10 minutes, and everything in it is deleted.</p>
 
   <div class="cards">
     <section class="card" data-workflow="chrome-tunnel.yml">
       <h2>Chrome</h2>
-      <p class="dim">ブラウザだけを使うとき</p>
+      <p class="dim">Just the browser</p>
       <p class="status" role="status"></p>
-      <div class="buttons"><button class="main">Chromeを起動</button><button class="stop" hidden>停止</button></div>
+      <div class="buttons"><button class="main">Start Chrome</button><button class="stop" hidden>Stop</button></div>
     </section>
     <section class="card" data-workflow="gnome-tunnel.yml">
       <h2>Ubuntu GNOME</h2>
-      <p class="dim">ターミナルやファイルも使うデスクトップ</p>
+      <p class="dim">A desktop with a terminal and files</p>
       <p class="status" role="status"></p>
-      <div class="buttons"><button class="main">GNOMEを起動</button><button class="stop" hidden>停止</button></div>
+      <div class="buttons"><button class="main">Start GNOME</button><button class="stop" hidden>Stop</button></div>
     </section>
   </div>
 
   <section class="card" id="intro">
-    <h2>最初に1回だけ: GitHubでログイン</h2>
-    <p class="dim">ボタンを押すと新しいタブでGitHubの画面が開きます。許可すると、<a href="https://github.com/GitHub30/gha-chrome">このリポジトリ</a>をあなたのアカウントに自動でフォークし、そこのGitHub Actionsで動かします。</p>
+    <h2>Only once: sign in with GitHub</h2>
+    <p class="dim">A button opens GitHub in a new tab. Once you allow it, <a href="https://github.com/GitHub30/gha-chrome">this repository</a> is forked to your account and runs with GitHub Actions there.</p>
     <ul>
-      <li>インストール先を聞かれたら「All repositories」を選んでください。これから作るフォークも対象にするためです。</li>
-      <li>フォークには「Administration」の権限が必要です。リポジトリの設定も変えられる強い権限ですが、このページが行うのは、フォークの作成と、その中での起動・状態確認・停止だけです。</li>
-      <li>使い終わったら<a href="https://github.com/settings/installations">GitHubの設定</a>からいつでも取り消せます。</li>
-      <li>GitHub Actionsは、<a href="https://docs.github.com/en/site-policy/github-terms/github-terms-for-additional-products-and-features#actions">規約</a>で開発やテスト以外に使えません。動作確認にだけ使ってください。</li>
+      <li>When asked where to install, choose "All repositories", so that it includes the fork that is about to be created.</li>
+      <li>Forking needs the permission "Administration". It is a strong one that could also change repositories, but this page only creates the fork, and starts, checks and stops the environment in it.</li>
+      <li>You can revoke it at any time in <a href="https://github.com/settings/installations">GitHub's settings</a>.</li>
+      <li>GitHub's <a href="https://docs.github.com/en/site-policy/github-terms/github-terms-for-additional-products-and-features#actions">terms</a> only allow GitHub Actions for development and testing. Only use this for testing.</li>
     </ul>
   </section>
 
-  <p class="dim" id="account" hidden><b id="user"></b> でログイン中 ・ <button id="logout">ログアウト</button></p>
+  <p class="dim" id="account" hidden><b id="user"></b> is signed in · <button id="logout">Sign out</button></p>
 </main>
 <script>
+// The page is in English, or in Japanese if the browser is.
+const JAPANESE = {
+  'Chrome and Ubuntu in your browser': 'ブラウザで使うChromeとUbuntu',
+  'Creates an environment for testing with GitHub Actions and opens it in a new tab. It ends by itself after about 10 minutes, and everything in it is deleted.': '動作確認用の環境をGitHub Actionsで作り、新しいタブで開きます。約10分で自動的に終わり、中のデータは消えます。',
+  'Just the browser': 'ブラウザだけを使うとき',
+  'Start Chrome': 'Chromeを起動',
+  'A desktop with a terminal and files': 'ターミナルやファイルも使うデスクトップ',
+  'Start GNOME': 'GNOMEを起動',
+  'Only once: sign in with GitHub': '最初に1回だけ: GitHubでログイン',
+  'A button opens GitHub in a new tab. Once you allow it,': 'ボタンを押すと新しいタブでGitHubの画面が開きます。許可すると、',
+  'this repository': 'このリポジトリ',
+  'is forked to your account and runs with GitHub Actions there.': 'をあなたのアカウントに自動でフォークし、そこのGitHub Actionsで動かします。',
+  'When asked where to install, choose "All repositories", so that it includes the fork that is about to be created.': 'インストール先を聞かれたら「All repositories」を選んでください。これから作るフォークも対象にするためです。',
+  'Forking needs the permission "Administration". It is a strong one that could also change repositories, but this page only creates the fork, and starts, checks and stops the environment in it.': 'フォークには「Administration」の権限が必要です。リポジトリの設定も変えられる強い権限ですが、このページが行うのは、フォークの作成と、その中での起動・状態確認・停止だけです。',
+  'You can revoke it at any time in': '使い終わったら',
+  'GitHub\'s settings': 'GitHubの設定',
+  '.': 'からいつでも取り消せます。',
+  'GitHub\'s': 'GitHub Actionsは、',
+  'terms': '規約',
+  'only allow GitHub Actions for development and testing. Only use this for testing.': 'で開発やテスト以外に使えません。動作確認にだけ使ってください。',
+  'is signed in ·': 'でログイン中 ・',
+  'Sign out': 'ログアウト',
+  'Stop': '停止',
+  'GitHub did not get your permission.': 'GitHubでの許可が取り消されました。',
+  'The GitHub App is not installed. Press again and install it on your account.': 'GitHub Appがインストールされていません。もう一度押して、あなたのアカウントにインストールしてください。',
+  'Starting…': '起動しています…',
+  'Show log': 'ログを見る',
+  'Sign in': 'ログイン',
+  'Open': '開く',
+  'It did not start.': '起動できませんでした。',
+  'It has ended.': '終了しました。',
+  'Ready.': '使えます。',
+  'Waiting for a free runner…': 'ランナーの空きを待っています…',
+  'Waiting until the address works. This can take minutes…': 'アドレスが使えるようになるのを待っています。数分かかることもあります…',
+  'Creating the environment…': '環境を作っています…',
+  'The last run was not found.': '前回の実行は見つかりませんでした。',
+  'You were signed out. Sign in again to continue.': 'ログインの期限が切れました。もう一度ログインすると続きから使えます。',
+  'Can\'t reach GitHub. Trying again…': 'GitHubに接続できません。やり直しています…',
+  'No permission for the fork. Choose "All repositories", save, and start again.': 'フォークを使う権限がありません。「All repositories」を選んで保存し、もう一度起動してください。',
+  'Open GitHub\'s settings': 'GitHubの設定を開く',
+  'Actions are off in your fork. Press "I understand my workflows, go ahead and enable them" on the page below, and start again.': 'フォークのActionsが無効です。開いた画面で「I understand my workflows, go ahead and enable them」を押し、もう一度起動してください。',
+  'Open the fork\'s Actions': 'フォークのActionsを開く',
+  'Forking failed.': 'フォークできませんでした。',
+  'The workflow did not start.': 'ワークフローを起動できませんでした。',
+  'It did not start because of an error at GitHub.': 'GitHubのエラーで起動できませんでした。',
+  'Signing in failed. Try again.': 'ログインできませんでした。もう一度試してください。',
+  'Asking GitHub…': 'GitHubに頼んでいます…',
+  'Forking to your account…': 'あなたのアカウントにフォークしています…',
+  'connection error': '接続エラー',
+  'Getting ready in the new tab…': '新しいタブで準備しています…',
+  'Stopped.': '停止しました。',
+  'It can\'t be stopped yet. Wait a moment and press again.': 'まだ停止できません。少し待ってからもう一度押してください。',
+  'Stopping failed.': '停止できませんでした。',
+  'Ends in about {} min.': 'あと約{}分で終わります。',
+  'Your fork is outdated, so it does not know your language. Press "Sync fork" on its page.': 'フォークが古いため、言語の設定が反映されていません。フォークのページで「Sync fork」を押してください。',
+  'Open the fork': 'フォークを開く',
+};
+const japanese = navigator.language.startsWith('ja');
+const t = text => japanese && JAPANESE[text.trim()] || text;
+if (japanese) {
+  document.documentElement.lang = 'ja';
+  const texts = document.createTreeWalker(document.querySelector('main'), NodeFilter.SHOW_TEXT);
+  while (texts.nextNode()) texts.currentNode.data = t(texts.currentNode.data);
+}
+
 // Starts the workflows through worker/index.js and opens the result.
 const WORKER = 'https://gha-chrome.6j.workers.dev';
 const $ = id => document.getElementById(id);
@@ -100,8 +165,8 @@ function showAccount() {
 }
 
 const LOGIN_ERRORS = {
-  denied: 'GitHubでの許可が取り消されました。',
-  install: 'GitHub Appがインストールされていません。もう一度押して、あなたのアカウントにインストールしてください。',
+  denied: t('GitHub did not get your permission.'),
+  install: t('The GitHub App is not installed. Press again and install it on your account.'),
 };
 const answer = new URLSearchParams(location.hash.slice(1));
 const pending = JSON.parse(sessionStorage.getItem('gha-chrome login'));
@@ -118,7 +183,7 @@ if (launch) store.remove('launch');
 let launching = launch || answered && pending.workflow || sessionStorage.getItem('gha-chrome launching');
 if (launching) {
   sessionStorage.setItem('gha-chrome launching', launching);
-  document.title = '起動しています…';
+  document.title = t('Starting…');
 }
 if (answered && answer.get('session')) store.set('session', { session: answer.get('session'), user: answer.get('user') });
 
@@ -127,13 +192,13 @@ for (const card of document.querySelectorAll('.card[data-workflow]')) {
   const [open, stop] = card.querySelectorAll('button');
   const status = card.querySelector('.status');
   const label = open.textContent;
-  let run = store.get(workflow);  // { repo, id, password, started, host }
+  let run = store.get(workflow);  // { repo, id, password, started, host, outdated }
   let timer, turn = 0, expired = false;
 
   // The password is part of the address, so that nobody has to type it.
   const address = () => `https://${run.host}/${run.password}/`;
 
-  function show(text, { bad, url, relogin, link = 'ログを見る' } = {}) {
+  function show(text, { bad, url, relogin, link = t('Show log') } = {}) {
     status.textContent = text;
     status.classList.toggle('bad', !!bad);
     if (url) {
@@ -143,7 +208,7 @@ for (const card of document.querySelectorAll('.card[data-workflow]')) {
       status.append(' ', a);
     }
     expired = !!relogin;
-    open.textContent = expired ? 'ログイン' : run?.ready ? '開く' : label;
+    open.textContent = expired ? t('Sign in') : run?.ready ? t('Open') : label;
     open.disabled = !!run && !run.ready && !expired;
     stop.hidden = !run?.id;
   }
@@ -171,16 +236,18 @@ for (const card of document.querySelectorAll('.card[data-workflow]')) {
       run.ready = now.ready;
       const seconds = Math.round((Date.now() - run.started) / 1000);
       if (now.state === 'completed') {
-        return now.conclusion === 'failure' ? end('起動できませんでした。', { bad: true, url: now.url }) : end('終了しました。');
+        return now.conclusion === 'failure' ? end(t('It did not start.'), { bad: true, url: now.url }) : end(t('It has ended.'));
       }
       if (run.ready) {
         const since = Date.parse(now.since);
-        show('使えます。' + (since ? `あと約${Math.max(1, Math.ceil(10 - (Date.now() - since) / 60000))}分で終わります。` : ''));
+        show(t('Ready.') + (since ? ' ' + t('Ends in about {} min.').replace('{}', Math.max(1, Math.ceil(10 - (Date.now() - since) / 60000))) : '')
+          + (run.outdated ? ' ' + t('Your fork is outdated, so it does not know your language. Press "Sync fork" on its page.') : ''),
+          !run.outdated ? {} : { url: `https://github.com/${run.repo}`, link: t('Open the fork') });
         wait = 15000;
       } else {
-        show((now.state !== 'in_progress' ? 'ランナーの空きを待っています…'
-          : run.host ? 'アドレスが使えるようになるのを待っています。数分かかることもあります…'
-          : '環境を作っています…') + ` (${seconds}秒)`);
+        show((now.state !== 'in_progress' ? t('Waiting for a free runner…')
+          : run.host ? t('Waiting until the address works. This can take minutes…')
+          : t('Creating the environment…')) + ` (${seconds} s)`);
       }
       store.set(workflow, run);
       if (run.ready && launching === workflow) {
@@ -189,9 +256,9 @@ for (const card of document.querySelectorAll('.card[data-workflow]')) {
       }
     } catch (e) {
       if (mine !== turn || run?.id !== id) return;
-      if (e.status === 404) return end('前回の実行は見つかりませんでした。');
-      if (e.status === 401) return show('ログインの期限が切れました。もう一度ログインすると続きから使えます。', { bad: true, relogin: true });
-      show('GitHubに接続できません。やり直しています…', { bad: true });
+      if (e.status === 404) return end(t('The last run was not found.'));
+      if (e.status === 401) return show(t('You were signed out. Sign in again to continue.'), { bad: true, relogin: true });
+      show(t('Can\'t reach GitHub. Trying again…'), { bad: true });
       wait = 10000;
     }
     timer = setTimeout(check, wait);
@@ -201,42 +268,42 @@ for (const card of document.querySelectorAll('.card[data-workflow]')) {
     if (e.status === 401) {
       store.remove('session');
       showAccount();
-      if (answered) return end('ログインできませんでした。もう一度試してください。', { bad: true });
+      if (answered) return end(t('Signing in failed. Try again.'), { bad: true });
       end('');
       return login(workflow);
     }
     const detail = e.detail ? ` (${e.detail})` : '';
     if (e.error === 'install') {
-      end('フォークを使う権限がありません。「All repositories」を選んで保存し、もう一度起動してください。', { bad: true, url: 'https://github.com/settings/installations', link: 'GitHubの設定を開く' });
+      end(t('No permission for the fork. Choose "All repositories", save, and start again.'), { bad: true, url: 'https://github.com/settings/installations', link: t('Open GitHub\'s settings') });
     } else if (e.error === 'enable') {
-      end('フォークのActionsが無効です。開いた画面で「I understand my workflows, go ahead and enable them」を押し、もう一度起動してください。' + detail, { bad: true, url: e.url, link: 'フォークのActionsを開く' });
+      end(t('Actions are off in your fork. Press "I understand my workflows, go ahead and enable them" on the page below, and start again.') + detail, { bad: true, url: e.url, link: t('Open the fork\'s Actions') });
     } else {
-      end(({ fork: 'フォークできませんでした。', start: 'ワークフローを起動できませんでした。' }[e.error] || 'GitHubのエラーで起動できませんでした。') + detail, { bad: true });
+      end(({ fork: t('Forking failed.'), start: t('The workflow did not start.') }[e.error] || t('It did not start because of an error at GitHub.')) + detail, { bad: true });
     }
   }
 
   async function start() {
     if (!store.get('session')) return login(workflow);
     run = { password: random(), started: Date.now() };
-    show('GitHubに頼んでいます…');
+    show(t('Asking GitHub…'));
     try {
       let result;
-      while ((result = await api('start', { workflow, password: run.password })).wait) {
-        show('あなたのアカウントにフォークしています…');
+      while ((result = await api('start', { workflow, password: run.password, language: navigator.language })).wait) {
+        show(t('Forking to your account…'));
         await sleep(3000);
       }
       Object.assign(run, result);
       store.set(workflow, run);
       check();
     } catch (e) {
-      failed(e.error ? e : { error: 'start', detail: '接続エラー' });
+      failed(e.error ? e : { error: 'start', detail: t('connection error') });
     }
   }
 
   open.onclick = () => {
     if (expired) return login();
     if (!run) {
-      show('新しいタブで準備しています…');
+      show(t('Getting ready in the new tab…'));
       store.set('launch', workflow);
     }
     window.open(run ? address() : location.pathname + '#launch=' + workflow, '_blank', 'noopener');
@@ -246,10 +313,10 @@ for (const card of document.querySelectorAll('.card[data-workflow]')) {
     stop.disabled = true;
     try {
       await api('stop', { repo: run.repo, id: String(id) });
-      end('停止しました。');
+      end(t('Stopped.'));
     } catch (e) {
       // 409: It has ended already, or can't be stopped yet.
-      show(e.status === 409 ? 'まだ停止できません。少し待ってからもう一度押してください。' : '停止できませんでした。', { bad: true });
+      show(e.status === 409 ? t('It can\'t be stopped yet. Wait a moment and press again.') : t('Stopping failed.'), { bad: true });
       turn++;
       clearTimeout(timer);
       timer = setTimeout(check, 4000);
@@ -263,12 +330,12 @@ for (const card of document.querySelectorAll('.card[data-workflow]')) {
     const now = store.get(workflow);
     if (e.key !== 'gha-chrome ' + workflow || now?.id === run?.id) return;
     run = now;
-    run ? check() : show('終了しました。');
+    run ? check() : show(t('It has ended.'));
   });
   if (launch === workflow && !run) start();
   if (answered && pending.workflow === workflow) {
     if (answer.get('session')) start();
-    else status.textContent = LOGIN_ERRORS[answer.get('error')] || 'ログインできませんでした。もう一度試してください。';
+    else status.textContent = LOGIN_ERRORS[answer.get('error')] || t('Signing in failed. Try again.');
   }
 }
 

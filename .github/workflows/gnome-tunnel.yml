@@ -11,6 +11,8 @@ on:
     inputs:
       password:
         description: Password to open the page (optional)
+      language:
+        description: Language, such as ja or pt-BR (optional, otherwise English)
 
 permissions: {}
 
@@ -19,6 +21,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 23
     env:
+      VIEWER_LANGUAGE: ${{ inputs.language }}
       GNOME: "1"
       DBUS_SESSION_BUS_ADDRESS: unix:path=/run/user/1001/bus
     steps:
