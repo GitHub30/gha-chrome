@@ -11,6 +11,11 @@ on:
     inputs:
       password:
         description: Password to open the page (optional)
+      minutes:
+        description: Time limit in minutes
+        type: choice
+        options: ['10', '30', '60', '120', '180', '300']
+        default: '60'
       language:
         description: Language, such as ja or pt-BR (optional, otherwise English)
 
@@ -19,7 +24,8 @@ permissions: {}
 jobs:
   tunnel:
     runs-on: ubuntu-latest
-    timeout-minutes: 23
+    # 13 minutes more than the time limit, for starting. GitHub allows 6 hours.
+    timeout-minutes: ${{ fromJSON('{"10":23,"30":43,"60":73,"120":133,"180":193,"300":313}')[inputs.minutes] }}
     env:
       VIEWER_LANGUAGE: ${{ inputs.language }}
       GNOME: "1"
@@ -94,5 +100,7 @@ jobs:
         run: bash viewer/check.sh
       - name: Wait for GNOME, the page shows it as soon as it runs
         wait: [gnome, ffmpeg]
-      - name: Keep tunnel open for 10 minutes (cancel the run to close it)
-        run: sleep 600
+      - name: Keep tunnel open for ${{ inputs.minutes }} minutes (cancel the run to close it)
+        env:
+          MINUTES: ${{ inputs.minutes }}
+        run: sleep "${MINUTES}m"
