@@ -3,7 +3,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="referrer" content="no-referrer">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; connect-src https://gha-chrome.6j.workers.dev; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; connect-src https://gha-chrome.6j.workers.dev https://api.github.com; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data:">
 <title>gha-chrome</title>
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><rect width='16' height='12' y='1' rx='2' fill='%232f6fdb'/><path d='M6 4l5 3-5 3z' fill='white'/><path d='M4 15h8' stroke='%232f6fdb' stroke-width='2'/></svg>">
 <style>
@@ -28,9 +28,28 @@
   button:disabled { opacity: .55; cursor: default }
   :focus-visible { outline: 3px solid var(--main); outline-offset: 2px }
   ul { margin: 0; padding-left: 22px }
-  #logout { margin-left: 4px; min-height: 0; padding: 2px 10px; font-size: 14px }
+  .small { min-height: 0; padding: 2px 10px; font-size: 14px }
+  header { display: flex; justify-content: flex-end; margin-bottom: 8px }
+  #language { position: relative }
+  #language summary { display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 6px 12px; border: 1px solid var(--line); border-radius: 8px;
+    background: var(--card); font-size: 14px; cursor: pointer; list-style: none }
+  #language summary::-webkit-details-marker { display: none }
+  #language summary::after { content: ''; width: 7px; height: 7px; margin: -4px 2px 0 4px; border: solid var(--dim); border-width: 0 2px 2px 0; transform: rotate(45deg) }
+  #languages { position: absolute; right: 0; z-index: 1; min-width: 190px; margin-top: 4px; padding: 4px; background: var(--card); border: 1px solid var(--line);
+    border-radius: 8px; box-shadow: 0 6px 20px #0003 }
+  #languages button { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 40px; padding: 6px 10px; border: 0; font-size: 14px; text-align: left }
+  #languages button:hover, #languages [aria-current=true] { background: var(--bg) }
+  #language img { width: 24px; height: 18px; border-radius: 2px; box-shadow: 0 0 0 1px #0002 }
+  #runs { margin-top: 24px }
+  #runs a { overflow-wrap: anywhere }
+  #list { display: grid; gap: 2px; margin: 0; padding: 0; list-style: none }
+  #list a { display: flex; flex-wrap: wrap; gap: 2px 12px; padding: 8px 10px; margin: 0 -10px; border-radius: 8px; color: inherit; text-decoration: none }
+  #list a:hover { background: var(--bg) }
+  #list b { flex: 1; min-width: 120px; color: var(--text); font-weight: 500 }
+  #list time { min-width: 90px; text-align: right }
 </style>
 <main>
+  <header><details id="language"><summary></summary><div id="languages"></div></details></header>
   <h1>Chrome and Ubuntu in your browser</h1>
   <p class="dim">Creates an environment for testing with GitHub Actions and opens it in a new tab. It ends by itself after about 10 minutes, and everything in it is deleted.</p>
 
@@ -51,83 +70,26 @@
 
   <section class="card" id="intro">
     <h2>Only once: sign in with GitHub</h2>
-    <p class="dim">A button opens GitHub in a new tab. Once you allow it, <a href="https://github.com/GitHub30/gha-chrome">this repository</a> is forked to your account and runs with GitHub Actions there.</p>
+    <p class="dim">The first time, a button takes you to GitHub. Once you allow it, this repository is forked to your account and runs with GitHub Actions there.</p>
     <ul>
       <li>When asked where to install, choose "All repositories", so that it includes the fork that is about to be created.</li>
       <li>Forking needs the permission "Administration". It is a strong one that could also change repositories, but this page only creates the fork, and starts, checks and stops the environment in it.</li>
-      <li>You can revoke it at any time in <a href="https://github.com/settings/installations">GitHub's settings</a>.</li>
-      <li>GitHub's <a href="https://docs.github.com/en/site-policy/github-terms/github-terms-for-additional-products-and-features#actions">terms</a> only allow GitHub Actions for development and testing. Only use this for testing.</li>
+      <li><span>You can revoke the access at any time:</span> <a href="https://github.com/settings/installations">GitHub's settings</a></li>
+      <li><span>Only use this for testing, as GitHub's terms demand:</span> <a href="https://docs.github.com/en/site-policy/github-terms/github-terms-for-additional-products-and-features#actions">Terms</a></li>
     </ul>
   </section>
 
-  <p class="dim" id="account" hidden><b id="user"></b> is signed in · <button id="logout">Sign out</button></p>
-</main>
-<script>
-// The page is in English, or in Japanese if the browser is.
-const JAPANESE = {
-  'Chrome and Ubuntu in your browser': 'ブラウザで使うChromeとUbuntu',
-  'Creates an environment for testing with GitHub Actions and opens it in a new tab. It ends by itself after about 10 minutes, and everything in it is deleted.': '動作確認用の環境をGitHub Actionsで作り、新しいタブで開きます。約10分で自動的に終わり、中のデータは消えます。',
-  'Just the browser': 'ブラウザだけを使うとき',
-  'Start Chrome': 'Chromeを起動',
-  'A desktop with a terminal and files': 'ターミナルやファイルも使うデスクトップ',
-  'Start GNOME': 'GNOMEを起動',
-  'Only once: sign in with GitHub': '最初に1回だけ: GitHubでログイン',
-  'A button opens GitHub in a new tab. Once you allow it,': 'ボタンを押すと新しいタブでGitHubの画面が開きます。許可すると、',
-  'this repository': 'このリポジトリ',
-  'is forked to your account and runs with GitHub Actions there.': 'をあなたのアカウントに自動でフォークし、そこのGitHub Actionsで動かします。',
-  'When asked where to install, choose "All repositories", so that it includes the fork that is about to be created.': 'インストール先を聞かれたら「All repositories」を選んでください。これから作るフォークも対象にするためです。',
-  'Forking needs the permission "Administration". It is a strong one that could also change repositories, but this page only creates the fork, and starts, checks and stops the environment in it.': 'フォークには「Administration」の権限が必要です。リポジトリの設定も変えられる強い権限ですが、このページが行うのは、フォークの作成と、その中での起動・状態確認・停止だけです。',
-  'You can revoke it at any time in': '使い終わったら',
-  'GitHub\'s settings': 'GitHubの設定',
-  '.': 'からいつでも取り消せます。',
-  'GitHub\'s': 'GitHub Actionsは、',
-  'terms': '規約',
-  'only allow GitHub Actions for development and testing. Only use this for testing.': 'で開発やテスト以外に使えません。動作確認にだけ使ってください。',
-  'is signed in ·': 'でログイン中 ・',
-  'Sign out': 'ログアウト',
-  'Stop': '停止',
-  'GitHub did not get your permission.': 'GitHubでの許可が取り消されました。',
-  'The GitHub App is not installed. Press again and install it on your account.': 'GitHub Appがインストールされていません。もう一度押して、あなたのアカウントにインストールしてください。',
-  'Starting…': '起動しています…',
-  'Show log': 'ログを見る',
-  'Sign in': 'ログイン',
-  'Open': '開く',
-  'It did not start.': '起動できませんでした。',
-  'It has ended.': '終了しました。',
-  'Ready.': '使えます。',
-  'Waiting for a free runner…': 'ランナーの空きを待っています…',
-  'Waiting until the address works. This can take minutes…': 'アドレスが使えるようになるのを待っています。数分かかることもあります…',
-  'Creating the environment…': '環境を作っています…',
-  'The last run was not found.': '前回の実行は見つかりませんでした。',
-  'You were signed out. Sign in again to continue.': 'ログインの期限が切れました。もう一度ログインすると続きから使えます。',
-  'Can\'t reach GitHub. Trying again…': 'GitHubに接続できません。やり直しています…',
-  'No permission for the fork. Choose "All repositories", save, and start again.': 'フォークを使う権限がありません。「All repositories」を選んで保存し、もう一度起動してください。',
-  'Open GitHub\'s settings': 'GitHubの設定を開く',
-  'Actions are off in your fork. Press "I understand my workflows, go ahead and enable them" on the page below, and start again.': 'フォークのActionsが無効です。開いた画面で「I understand my workflows, go ahead and enable them」を押し、もう一度起動してください。',
-  'Open the fork\'s Actions': 'フォークのActionsを開く',
-  'Forking failed.': 'フォークできませんでした。',
-  'The workflow did not start.': 'ワークフローを起動できませんでした。',
-  'It did not start because of an error at GitHub.': 'GitHubのエラーで起動できませんでした。',
-  'Signing in failed. Try again.': 'ログインできませんでした。もう一度試してください。',
-  'Asking GitHub…': 'GitHubに頼んでいます…',
-  'Forking to your account…': 'あなたのアカウントにフォークしています…',
-  'connection error': '接続エラー',
-  'Getting ready in the new tab…': '新しいタブで準備しています…',
-  'Stopped.': '停止しました。',
-  'It can\'t be stopped yet. Wait a moment and press again.': 'まだ停止できません。少し待ってからもう一度押してください。',
-  'Stopping failed.': '停止できませんでした。',
-  'Ends in about {} min.': 'あと約{}分で終わります。',
-  'Your fork is outdated, so it does not know your language. Press "Sync fork" on its page.': 'フォークが古いため、言語の設定が反映されていません。フォークのページで「Sync fork」を押してください。',
-  'Open the fork': 'フォークを開く',
-};
-const japanese = navigator.language.startsWith('ja');
-const t = text => japanese && JAPANESE[text.trim()] || text;
-if (japanese) {
-  document.documentElement.lang = 'ja';
-  const texts = document.createTreeWalker(document.querySelector('main'), NodeFilter.SHOW_TEXT);
-  while (texts.nextNode()) texts.currentNode.data = t(texts.currentNode.data);
-}
+  <p class="dim" id="account" hidden><span id="user"></span> · <button id="logout" class="small">Sign out</button></p>
 
+  <section class="card" id="runs" hidden>
+    <h2>Recent runs</h2>
+    <ul id="list"></ul>
+    <p class="dim" id="empty"></p>
+    <a id="actions" target="_blank" rel="noopener"></a>
+  </section>
+</main>
+<script src="texts.js"></script>
+<script>
 // Starts the workflows through worker/index.js and opens the result.
 const WORKER = 'https://gha-chrome.6j.workers.dev';
 const $ = id => document.getElementById(id);
@@ -138,6 +100,54 @@ const store = {
 };
 const random = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('');
 const sleep = ms => new Promise(done => setTimeout(done, ms));
+
+
+// Chrome and GNOME get the language of the menu, or else the one of the browser, which may be one that the page lacks.
+const known = tag => LANGUAGES.map(([code]) => code).find(code => /^zh/i.test(tag) ? code === (/hant|tw|hk|mo/i.test(tag) ? 'zh-TW' : 'zh-CN') : tag.toLowerCase().split('-')[0] === code);
+const environmentLanguage = () => store.get('language') || navigator.language;
+let language = known(environmentLanguage()) || LANGUAGES[0][0];
+const t = (text, value) => (TEXTS[text]?.[LANGUAGES.findIndex(([code]) => code === language) - 1] ?? text).replace('{}', value);
+const renderers = [];  // What to call when the language changes.
+
+const texts = document.createTreeWalker(document.querySelector('main'), NodeFilter.SHOW_TEXT);
+while (texts.nextNode()) {
+  const node = texts.currentNode, text = node.data;
+  if (TEXTS[text]) renderers.push(() => { node.data = t(text); });
+}
+
+const flag = ([, country, name]) => {
+  const image = document.createElement('img');
+  image.src = `flags/${country}.svg`;
+  image.alt = '';
+  return [image, name];
+};
+for (const entry of LANGUAGES) {
+  const button = document.createElement('button');
+  button.append(...flag(entry));
+  button.lang = entry[0];
+  button.onclick = () => {
+    store.set('language', language = entry[0]);
+    $('language').open = false;
+    $('language').firstElementChild.focus();
+    render();
+  };
+  renderers.push(() => button.setAttribute('aria-current', entry[0] === language));
+  $('languages').append(button);
+}
+renderers.push(() => {
+  document.documentElement.lang = language;
+  const summary = $('language').firstElementChild;
+  const entry = LANGUAGES.find(([code]) => code === language);
+  summary.replaceChildren(...flag(entry));
+  summary.ariaLabel = `${t('Language')}: ${entry[2]}`;
+});
+const render = () => renderers.forEach(f => f());
+addEventListener('click', e => { if (!$('language').contains(e.target)) $('language').open = false; });
+addEventListener('keydown', e => {
+  if (e.key !== 'Escape' || !$('language').open) return;
+  $('language').open = false;
+  $('language').firstElementChild.focus();
+});
 
 async function api(name, body) {
   const res = await fetch(`${WORKER}/api/${name}`, {
@@ -160,31 +170,61 @@ function login(workflow, install) {
 function showAccount() {
   const session = store.get('session');
   $('intro').hidden = !!session;
-  $('account').hidden = !session;
-  $('user').textContent = session?.user || '';
+  $('account').hidden = $('runs').hidden = !session;
+  $('user').textContent = t('Signed in as {}', session?.user);
 }
+renderers.push(showAccount);
+
+// The list comes directly from GitHub, as it is public. That is only allowed 60 times an hour, so don't poll.
+let runs, loaded = 0;
+async function loadRuns() {
+  const user = store.get('session')?.user;
+  if (!user) return;
+  loaded = Date.now();
+  const repo = store.get('repo')?.split('/')[0].toLowerCase() === user.toLowerCase() ? store.get('repo') : `${user}/gha-chrome`;
+  $('actions').href = `https://github.com/${repo}/actions`;
+  $('actions').textContent = `github.com/${repo}/actions`;
+  try {
+    const res = await fetch(`https://api.github.com/repos/${repo}/actions/runs?event=workflow_dispatch&per_page=5`, { cache: 'no-cache' });
+    runs = res.status === 404 ? [] : res.ok ? (await res.json()).workflow_runs : null;  // 404: Not forked yet.
+  } catch {
+    runs = null;
+  }
+  showRuns();
+}
+function showRuns() {
+  $('list').replaceChildren(...(runs || []).map(run => {
+    const item = document.createElement('li'), link = document.createElement('a'), name = document.createElement('b'), time = document.createElement('time');
+    link.href = run.html_url;
+    link.target = '_blank';
+    link.rel = 'noopener';
+    name.textContent = `${run.name} #${run.run_number}`;
+    const minutes = Math.round((Date.parse(run.created_at) - Date.now()) / 60000);
+    const [value, unit] = minutes > -60 ? [minutes, 'minute'] : minutes > -1440 ? [Math.round(minutes / 60), 'hour'] : [Math.round(minutes / 1440), 'day'];
+    time.dateTime = run.created_at;
+    time.textContent = new Intl.RelativeTimeFormat(language, { numeric: 'auto' }).format(Math.min(value, 0), unit);
+    link.append(name, t(run.status === 'in_progress' ? 'Running' : run.status !== 'completed' ? 'Waiting'
+      : { success: 'Finished', cancelled: 'Canceled' }[run.conclusion] || 'Failed'), time);
+    item.append(link);
+    return item;
+  }));
+  $('empty').hidden = runs === undefined || runs?.length > 0;
+  $('empty').textContent = t(runs ? 'None yet.' : 'Can\'t load the list. Try again later.');
+}
+renderers.push(showRuns);
+const reloadRuns = () => setTimeout(loadRuns, 2000);  // GitHub needs a moment to show a change.
+addEventListener('visibilitychange', () => { if (!document.hidden && Date.now() - loaded > 60000) loadRuns(); });
 
 const LOGIN_ERRORS = {
-  denied: t('GitHub did not get your permission.'),
-  install: t('The GitHub App is not installed. Press again and install it on your account.'),
+  denied: 'GitHub did not get your permission.',
+  install: 'The GitHub App is not installed. Press again and install it on your account.',
 };
 const answer = new URLSearchParams(location.hash.slice(1));
 const pending = JSON.parse(sessionStorage.getItem('gha-chrome login'));
 if (location.hash) history.replaceState(null, '', location.pathname);
 sessionStorage.removeItem('gha-chrome login');
-localStorage.removeItem('github30/gha-chrome token');  // An earlier version kept one.
 // Without the right nonce, someone else could have signed the visitor in to another account.
 const answered = !!pending && answer.get('nonce') === pending.nonce;
-// A click opens this page in a new tab, which starts the workflow and then turns into the desktop. Browsers would
-// block a tab that opens later without a click.
-// "launch" is only stored by a click, so that a link on another site can't start anything.
-const launch = answer.get('launch') === store.get('launch') ? answer.get('launch') : null;
-if (launch) store.remove('launch');
-let launching = launch || answered && pending.workflow || sessionStorage.getItem('gha-chrome launching');
-if (launching) {
-  sessionStorage.setItem('gha-chrome launching', launching);
-  document.title = t('Starting…');
-}
 if (answered && answer.get('session')) store.set('session', { session: answer.get('session'), user: answer.get('user') });
 
 for (const card of document.querySelectorAll('.card[data-workflow]')) {
@@ -194,34 +234,44 @@ for (const card of document.querySelectorAll('.card[data-workflow]')) {
   const label = open.textContent;
   let run = store.get(workflow);  // { repo, id, password, started, host, outdated }
   let timer, turn = 0, expired = false;
+  let openWhenReady = false, blocked = false;
+  let message = () => '', options = {};
 
   // The password is part of the address, so that nobody has to type it.
-  const address = () => `https://${run.host}/${run.password}/`;
+  const address = () => `https://${run.host}/${run.password}/#lang=${language}`;
 
-  function show(text, { bad, url, relogin, link = t('Show log') } = {}) {
-    status.textContent = text;
+  // Takes a function that returns the text, as the language can change.
+  function show(text, more = {}) {
+    message = text;
+    options = more;
+    renderCard();
+  }
+
+  function renderCard() {
+    const { bad, url, relogin, link = 'Show log' } = options;
+    status.textContent = message();
     status.classList.toggle('bad', !!bad);
     if (url) {
       const a = document.createElement('a');
       a.href = url;
-      a.textContent = link;
+      a.target = '_blank';
+      a.rel = 'noopener';
+      a.textContent = t(link);
       status.append(' ', a);
     }
     expired = !!relogin;
-    open.textContent = expired ? t('Sign in') : run?.ready ? t('Open') : label;
+    open.textContent = t(expired ? 'Sign in' : run?.ready ? 'Open' : label);
     open.disabled = !!run && !run.ready && !expired;
     stop.hidden = !run?.id;
   }
+  renderers.push(renderCard);
 
-  function end(text, options) {
+  function end(text, more) {
     run = null;
+    openWhenReady = blocked = false;
     store.remove(workflow);
-    if (launching === workflow) {
-      launching = null;
-      sessionStorage.removeItem('gha-chrome launching');
-      document.title = 'gha-chrome';
-    }
-    show(text, options);
+    show(text, more);
+    reloadRuns();
   }
 
   async function check() {
@@ -236,29 +286,35 @@ for (const card of document.querySelectorAll('.card[data-workflow]')) {
       run.ready = now.ready;
       const seconds = Math.round((Date.now() - run.started) / 1000);
       if (now.state === 'completed') {
-        return now.conclusion === 'failure' ? end(t('It did not start.'), { bad: true, url: now.url }) : end(t('It has ended.'));
-      }
-      if (run.ready) {
-        const since = Date.parse(now.since);
-        show(t('Ready.') + (since ? ' ' + t('Ends in about {} min.').replace('{}', Math.max(1, Math.ceil(10 - (Date.now() - since) / 60000))) : '')
-          + (run.outdated ? ' ' + t('Your fork is outdated, so it does not know your language. Press "Sync fork" on its page.') : ''),
-          !run.outdated ? {} : { url: `https://github.com/${run.repo}`, link: t('Open the fork') });
-        wait = 15000;
-      } else {
-        show((now.state !== 'in_progress' ? t('Waiting for a free runner…')
-          : run.host ? t('Waiting until the address works. This can take minutes…')
-          : t('Creating the environment…')) + ` (${seconds} s)`);
+        return now.conclusion === 'failure' ? end(() => t('It did not start.'), { bad: true, url: now.url }) : end(() => t('It has ended.'));
       }
       store.set(workflow, run);
-      if (run.ready && launching === workflow) {
-        sessionStorage.removeItem('gha-chrome launching');
-        return location.replace(address());
+      if (run.ready) {
+        if (openWhenReady) {
+          openWhenReady = false;
+          // Works if the click was just now, or if the visitor has allowed pop-ups for this page.
+          const tab = window.open(address(), '_blank');
+          if (tab) tab.opener = null;
+          blocked = !tab;
+          reloadRuns();
+        }
+        const since = Date.parse(now.since);
+        const left = since && Math.max(1, Math.ceil(10 - (Date.now() - since) / 60000));
+        const { outdated, repo } = run;
+        show(() => [t('Ready.'), left && t('Ends in about {} min.', left),
+          blocked && t('Your browser blocked the new tab. Press "Open", and allow pop-ups for this page so that it opens by itself next time.'),
+          outdated && t('Your fork is outdated, so it does not know your language. Press "Sync fork" on its page.')].filter(Boolean).join(' '),
+        outdated ? { url: `https://github.com/${repo}`, link: 'Open the fork' } : {});
+        wait = 15000;
+      } else {
+        const text = now.state !== 'in_progress' ? 'Waiting for a free runner…' : run.host ? 'Waiting until the address works. This can take minutes…' : 'Creating the environment…';
+        show(() => `${t(text)} (${seconds} s)`);
       }
     } catch (e) {
       if (mine !== turn || run?.id !== id) return;
-      if (e.status === 404) return end(t('The last run was not found.'));
-      if (e.status === 401) return show(t('You were signed out. Sign in again to continue.'), { bad: true, relogin: true });
-      show(t('Can\'t reach GitHub. Trying again…'), { bad: true });
+      if (e.status === 404) return end(() => t('The last run was not found.'));
+      if (e.status === 401) return show(() => t('You were signed out. Sign in again to continue.'), { bad: true, relogin: true });
+      show(() => t('Can\'t reach GitHub. Trying again…'), { bad: true });
       wait = 10000;
     }
     timer = setTimeout(check, wait);
@@ -268,79 +324,88 @@ for (const card of document.querySelectorAll('.card[data-workflow]')) {
     if (e.status === 401) {
       store.remove('session');
       showAccount();
-      if (answered) return end(t('Signing in failed. Try again.'), { bad: true });
-      end('');
+      if (answered) return end(() => t('Signing in failed. Try again.'), { bad: true });
+      end(() => '');
       return login(workflow);
     }
     const detail = e.detail ? ` (${e.detail})` : '';
     if (e.error === 'install') {
-      end(t('No permission for the fork. Choose "All repositories", save, and start again.'), { bad: true, url: 'https://github.com/settings/installations', link: t('Open GitHub\'s settings') });
+      end(() => t('No permission for the fork. Choose "All repositories", save, and start again.'), { bad: true, url: 'https://github.com/settings/installations', link: 'GitHub\'s settings' });
     } else if (e.error === 'enable') {
-      end(t('Actions are off in your fork. Press "I understand my workflows, go ahead and enable them" on the page below, and start again.') + detail, { bad: true, url: e.url, link: t('Open the fork\'s Actions') });
+      end(() => t('Actions are off in your fork. Press "I understand my workflows, go ahead and enable them" on its page, and start again.') + detail, { bad: true, url: e.url, link: 'Open the fork' });
     } else {
-      end(({ fork: t('Forking failed.'), start: t('The workflow did not start.') }[e.error] || t('It did not start because of an error at GitHub.')) + detail, { bad: true });
+      const text = { fork: 'Forking failed.', start: 'The workflow did not start.' }[e.error] || 'It did not start because of an error at GitHub.';
+      end(() => t(text) + detail, { bad: true });
     }
   }
 
   async function start() {
     if (!store.get('session')) return login(workflow);
     run = { password: random(), started: Date.now() };
-    show(t('Asking GitHub…'));
+    openWhenReady = true;
+    show(() => t('Asking GitHub…'));
     try {
       let result;
-      while ((result = await api('start', { workflow, password: run.password, language: navigator.language })).wait) {
-        show(t('Forking to your account…'));
+      while ((result = await api('start', { workflow, password: run.password, language: environmentLanguage() })).wait) {
+        show(() => t('Forking to your account…'));
         await sleep(3000);
       }
       Object.assign(run, result);
       store.set(workflow, run);
+      store.set('repo', run.repo);
+      reloadRuns();
       check();
     } catch (e) {
-      failed(e.error ? e : { error: 'start', detail: t('connection error') });
+      failed(e.error ? e : { error: 'start' });
     }
   }
 
   open.onclick = () => {
     if (expired) return login();
-    if (!run) {
-      show(t('Getting ready in the new tab…'));
-      store.set('launch', workflow);
-    }
-    window.open(run ? address() : location.pathname + '#launch=' + workflow, '_blank', 'noopener');
+    if (!run) return start();
+    blocked = false;
+    window.open(address(), '_blank', 'noopener');
+    renderCard();
   };
   stop.onclick = async () => {
     const { id } = run;
     stop.disabled = true;
     try {
       await api('stop', { repo: run.repo, id: String(id) });
-      end(t('Stopped.'));
+      end(() => t('Stopped.'));
     } catch (e) {
       // 409: It has ended already, or can't be stopped yet.
-      show(e.status === 409 ? t('It can\'t be stopped yet. Wait a moment and press again.') : t('Stopping failed.'), { bad: true });
+      show(() => t(e.status === 409 ? 'It can\'t be stopped yet. Wait a moment and press again.' : 'Stopping failed.'), { bad: true });
       turn++;
       clearTimeout(timer);
       timer = setTimeout(check, 4000);
     }
     stop.disabled = false;
   };
-  // Also when the visitor comes back from the opened page.
-  addEventListener('pageshow', () => { show(status.textContent); check(); });
   // Another tab has started or stopped it.
   addEventListener('storage', e => {
     const now = store.get(workflow);
     if (e.key !== 'gha-chrome ' + workflow || now?.id === run?.id) return;
     run = now;
-    run ? check() : show(t('It has ended.'));
+    run ? check() : show(() => t('It has ended.'));
   });
-  if (launch === workflow && !run) start();
+  addEventListener('pageshow', check);
   if (answered && pending.workflow === workflow) {
     if (answer.get('session')) start();
-    else status.textContent = LOGIN_ERRORS[answer.get('error')] || t('Signing in failed. Try again.');
+    else show(() => t(LOGIN_ERRORS[answer.get('error')] || 'Signing in failed. Try again.'), { bad: true });
   }
 }
 
-$('logout').onclick = () => { store.remove('session'); showAccount(); };
-addEventListener('storage', showAccount);
-showAccount();
+$('logout').onclick = () => {
+  store.remove('session');
+  runs = undefined;
+  render();
+};
+addEventListener('storage', () => {
+  language = known(environmentLanguage()) || LANGUAGES[0][0];
+  render();
+});
+render();
+loadRuns();
 </script>
 </html>

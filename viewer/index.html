@@ -88,7 +88,7 @@ const JAPANESE = {
   'Connected with WebSocket (through the tunnel). No WebRTC:': 'WebSocket(トンネル経由)で接続中です。WebRTCは未接続:',
   'The microphone does not work:': 'マイクを使えません:',
 };
-const japanese = navigator.language.startsWith('ja');
+const japanese = (new URLSearchParams(location.hash.slice(1)).get('lang') || navigator.language).startsWith('ja');  // docs/index.html passes it.
 const t = text => japanese && JAPANESE[text.trim()] ? text.replace(text.trim(), JAPANESE[text.trim()]) : text;
 function translate() {
   if (!japanese) return;
