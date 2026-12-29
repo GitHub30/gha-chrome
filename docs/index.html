@@ -32,7 +32,7 @@
 </style>
 <main>
   <h1>ブラウザで使うChromeとUbuntu</h1>
-  <p class="dim">動作確認用の環境をGitHub Actionsで作り、準備ができたらこのタブで開きます。約10分で自動的に終わり、中のデータは消えます。</p>
+  <p class="dim">動作確認用の環境をGitHub Actionsで作り、新しいタブで開きます。約10分で自動的に終わり、中のデータは消えます。</p>
 
   <div class="cards">
     <section class="card" data-workflow="chrome-tunnel.yml">
@@ -51,7 +51,7 @@
 
   <section class="card" id="intro">
     <h2>最初に1回だけ: GitHubでログイン</h2>
-    <p class="dim">ボタンを押すとGitHubの画面に移ります。許可すると、<a href="https://github.com/GitHub30/gha-chrome">このリポジトリ</a>をあなたのアカウントに自動でフォークし、そこのGitHub Actionsで動かします。</p>
+    <p class="dim">ボタンを押すと新しいタブでGitHubの画面が開きます。許可すると、<a href="https://github.com/GitHub30/gha-chrome">このリポジトリ</a>をあなたのアカウントに自動でフォークし、そこのGitHub Actionsで動かします。</p>
     <ul>
       <li>インストール先を聞かれたら「All repositories」を選んでください。これから作るフォークも対象にするためです。</li>
       <li>フォークには「Administration」の権限が必要です。リポジトリの設定も変えられる強い権限ですが、このページが行うのは、フォークの作成と、その中での起動・状態確認・停止だけです。</li>
@@ -110,6 +110,16 @@ sessionStorage.removeItem('gha-chrome login');
 localStorage.removeItem('github30/gha-chrome token');  // An earlier version kept one.
 // Without the right nonce, someone else could have signed the visitor in to another account.
 const answered = !!pending && answer.get('nonce') === pending.nonce;
+// A click opens this page in a new tab, which starts the workflow and then turns into the desktop. Browsers would
+// block a tab that opens later without a click.
+// "launch" is only stored by a click, so that a link on another site can't start anything.
+const launch = answer.get('launch') === store.get('launch') ? answer.get('launch') : null;
+if (launch) store.remove('launch');
+let launching = launch || answered && pending.workflow || sessionStorage.getItem('gha-chrome launching');
+if (launching) {
+  sessionStorage.setItem('gha-chrome launching', launching);
+  document.title = '起動しています…';
+}
 if (answered && answer.get('session')) store.set('session', { session: answer.get('session'), user: answer.get('user') });
 
 for (const card of document.querySelectorAll('.card[data-workflow]')) {
@@ -117,11 +127,11 @@ for (const card of document.querySelectorAll('.card[data-workflow]')) {
   const [open, stop] = card.querySelectorAll('button');
   const status = card.querySelector('.status');
   const label = open.textContent;
-  let run = store.get(workflow);  // { repo, id, password, started, host, opened }
+  let run = store.get(workflow);  // { repo, id, password, started, host }
   let timer, turn = 0, expired = false;
 
   // The password is part of the address, so that nobody has to type it.
-  const go = () => { location.href = `https://${run.host}/${run.password}/`; };
+  const address = () => `https://${run.host}/${run.password}/`;
 
   function show(text, { bad, url, relogin, link = 'ログを見る' } = {}) {
     status.textContent = text;
@@ -141,6 +151,11 @@ for (const card of document.querySelectorAll('.card[data-workflow]')) {
   function end(text, options) {
     run = null;
     store.remove(workflow);
+    if (launching === workflow) {
+      launching = null;
+      sessionStorage.removeItem('gha-chrome launching');
+      document.title = 'gha-chrome';
+    }
     show(text, options);
   }
 
@@ -167,10 +182,11 @@ for (const card of document.querySelectorAll('.card[data-workflow]')) {
           : run.host ? 'アドレスが使えるようになるのを待っています。数分かかることもあります…'
           : '環境を作っています…') + ` (${seconds}秒)`);
       }
-      const first = run.ready && !run.opened;
-      if (first) run.opened = true;
       store.set(workflow, run);
-      if (first) go();
+      if (run.ready && launching === workflow) {
+        sessionStorage.removeItem('gha-chrome launching');
+        return location.replace(address());
+      }
     } catch (e) {
       if (mine !== turn || run?.id !== id) return;
       if (e.status === 404) return end('前回の実行は見つかりませんでした。');
@@ -217,7 +233,14 @@ for (const card of document.querySelectorAll('.card[data-workflow]')) {
     }
   }
 
-  open.onclick = () => expired ? login() : run?.ready ? go() : start();
+  open.onclick = () => {
+    if (expired) return login();
+    if (!run) {
+      show('新しいタブで準備しています…');
+      store.set('launch', workflow);
+    }
+    window.open(run ? address() : location.pathname + '#launch=' + workflow, '_blank', 'noopener');
+  };
   stop.onclick = async () => {
     const { id } = run;
     stop.disabled = true;
@@ -235,6 +258,14 @@ for (const card of document.querySelectorAll('.card[data-workflow]')) {
   };
   // Also when the visitor comes back from the opened page.
   addEventListener('pageshow', () => { show(status.textContent); check(); });
+  // Another tab has started or stopped it.
+  addEventListener('storage', e => {
+    const now = store.get(workflow);
+    if (e.key !== 'gha-chrome ' + workflow || now?.id === run?.id) return;
+    run = now;
+    run ? check() : show('終了しました。');
+  });
+  if (launch === workflow && !run) start();
   if (answered && pending.workflow === workflow) {
     if (answer.get('session')) start();
     else status.textContent = LOGIN_ERRORS[answer.get('error')] || 'ログインできませんでした。もう一度試してください。';
@@ -242,6 +273,7 @@ for (const card of document.querySelectorAll('.card[data-workflow]')) {
 }
 
 $('logout').onclick = () => { store.remove('session'); showAccount(); };
+addEventListener('storage', showAccount);
 showAccount();
 </script>
 </html>
