@@ -2,12 +2,15 @@
 # Run it from the Actions tab, then open the URL shown in the "Open this URL" step.
 #
 # The desktop has a terminal, so whoever opens the URL controls the whole runner. In a public
-# repository anyone can read that URL. To require a password, add a repository secret named
-# VIEWER_PASSWORD. Without it, the URL alone grants access.
+# repository anyone can read that URL. To require a password, enter one when you run it, or add a
+# repository secret named VIEWER_PASSWORD. Without either, the URL alone grants access.
 name: GNOME Tunnel
 
 on:
   workflow_dispatch:
+    inputs:
+      password:
+        description: Password to open the page (optional)
 
 permissions: {}
 
@@ -37,11 +40,16 @@ jobs:
             sleep 1
           done
           git checkout -q FETCH_HEAD
+      - name: Hide the password in the log
+        run: |
+          # Without this, the next step would show it. So it must not be used in "env" or an expression before.
+          password=$(jq -r '.inputs.password // empty' "$GITHUB_EVENT_PATH")
+          if [ -n "$password" ]; then echo "::add-mask::${password//'%'/%25}"; fi
       - name: Start viewer and wait for the tunnel
         id: tunnel
         background: true
         env:
-          VIEWER_PASSWORD: ${{ secrets.VIEWER_PASSWORD }}
+          VIEWER_PASSWORD: ${{ inputs.password || secrets.VIEWER_PASSWORD }}
         run: bash viewer/tunnel.sh
       - name: Download ffmpeg
         id: ffmpeg
