@@ -4,6 +4,7 @@ Mutter adds a virtual monitor as big as the PipeWire stream that is asked for.
 """
 import asyncio
 import os
+import pathlib
 import sys
 import time
 
@@ -78,7 +79,7 @@ class Gnome:
 
     def ask(self, name, path, method, signature="()", *arguments):
         interface, _, method = method.rpartition(".")
-        parameters = self.GLib.Variant(signature, arguments)
+        parameters = arguments[0] if signature is None else self.GLib.Variant(signature, arguments)
         return self.bus.call_sync(name, path, interface, method, parameters, None, self.Gio.DBusCallFlags.NONE, 3000, None).unpack()
 
     def notify(self, method, signature, *arguments):
@@ -181,6 +182,15 @@ class Gnome:
 
     async def paste(self, text):
         await self.text("Copy", "(s)", text)
+        await self.press_paste()
+
+    async def paste_data(self, kind, data):
+        GLib = self.GLib  # Would convert the data byte by byte, which takes seconds for a picture.
+        data = GLib.Variant.new_from_bytes(GLib.VariantType("ay"), GLib.Bytes(data), True)
+        await self.text("CopyData", None, GLib.Variant.new_tuple(GLib.Variant("s", kind), data))
+        await self.press_paste()
+
+    async def press_paste(self):
         held = [symbol for symbol in self.held if symbol == KEYSYMS["Control"]]
         for symbol in held:
             self.fake(symbol, False)
@@ -192,6 +202,42 @@ class Gnome:
         for symbol in held:
             self.fake(symbol, True)
         await asyncio.sleep(0.15)  # The program fetches the text before it gets the next key.
+
+    async def drop(self, paths, x, y):
+        """Drags the files out of the window of viewer/drag.py."""
+        helper = await asyncio.create_subprocess_exec(
+            "python3", str(pathlib.Path(__file__).with_name("drag.py")), *paths,
+            stdout=asyncio.subprocess.PIPE, env={**os.environ, "GDK_BACKEND": "wayland", "GSK_RENDERER": "cairo"},
+        )  # fmt: skip
+        try:
+            await asyncio.wait_for(helper.stdout.readline(), 10)
+            start = (await self.text("PlaceDrag", "(ii)", round(x / self.applied_scale), round(y / self.applied_scale)))[0]
+            if not start:
+                raise RuntimeError("no window to drag from")
+            start = [value * self.applied_scale for value in start]
+            await asyncio.sleep(0.1)
+            self.move(*start)
+            await asyncio.sleep(0.1)
+            self.button(1, True)
+            # A program only takes this for a drag after some distance, and only then tells the others.
+            for step in range(1, 11):
+                await asyncio.sleep(0.02)
+                self.move(start[0] + (x - start[0]) * step / 10, start[1] + (y - start[1]) * step / 10)
+            await asyncio.wait_for(helper.stdout.readline(), 3)
+            accepted = asyncio.create_task(helper.stdout.readline())
+            for step in range(60):  # The program below may be busy. If it does not take them, nothing happens.
+                self.move(x + step % 2, y)
+                await asyncio.sleep(0.05)
+                if accepted.done() and step > 5:
+                    break
+            accepted.cancel()
+            self.button(1, False)
+            await asyncio.wait_for(helper.wait(), 5)
+        finally:
+            self.button(1, False)
+            if helper.returncode is None:
+                helper.kill()
+                await helper.wait()
 
     async def editable(self):
         """Tells whether what has the focus takes text."""

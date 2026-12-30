@@ -39,16 +39,20 @@ class Display:
         self.first_code, self.last_code = setup[26], setup[27]
         self.root, = struct.unpack_from("<I", setup, 32 + vendor + -vendor % 4 + setup[21] * 8)
         self.sequence, self.replies, self.atoms = 0, {}, {}
-        self.held, self.buttons, self.clipboard = set(), set(), b""
+        self.held, self.buttons, self.clipboard = set(), set(), ("UTF8_STRING", b"")
         self.task = asyncio.create_task(self.read())
         self.xtest = (await self.ask(98, 0, struct.pack("<Hxx", 5) + pad(b"XTEST")))[9]
+        # Allows requests over 256 KB, as pictures need. The answer to turning it on is not of interest.
+        await self.ask((await self.ask(98, 0, struct.pack("<Hxx", 12) + pad(b"BIG-REQUESTS")))[9], 0, b"")
         await self.load_keys()
         self.window = self.next_id
         self.request(1, 0, struct.pack("<IIhhHHHHII", self.window, self.root, -1, -1, 1, 1, 0, 2, 0, 0))
         self.settings_owned, self.serial = False, 0
 
     def request(self, opcode, detail, body):
-        self.writer.write(struct.pack("<BBH", opcode, detail, 1 + len(body) // 4) + body)
+        size = 1 + len(body) // 4
+        head = struct.pack("<BBH", opcode, detail, size) if size < 65536 else struct.pack("<BBHI", opcode, detail, 0, size + 1)
+        self.writer.write(head + body)
         self.sequence = self.sequence + 1 & 0xFFFF
 
     async def ask(self, opcode, detail, body):
@@ -178,7 +182,10 @@ class Display:
 
     # Clipboard
     async def paste(self, text):
-        self.clipboard = text.encode()
+        await self.paste_data("UTF8_STRING", text.encode())
+
+    async def paste_data(self, kind, data):
+        self.clipboard = kind, data
         # Shift+Insert also works in terminals, which take the primary selection then.
         for selection in ("CLIPBOARD", "PRIMARY"):
             self.request(22, 0, struct.pack("<III", self.window, await self.atom(selection), 0))
@@ -195,11 +202,12 @@ class Display:
 
     async def hand_over(self, event):
         time, _, requestor, selection, target, name = struct.unpack_from("<IIIIII", event, 4)
-        text, targets, name = await self.atom("UTF8_STRING"), await self.atom("TARGETS"), name or target
+        kind, data = self.clipboard
+        kind, targets, name = await self.atom(kind), await self.atom("TARGETS"), name or target
         if target == targets:
-            self.change_property(requestor, name, 4, 32, struct.pack("<II", targets, text))
-        elif target == text:
-            self.change_property(requestor, name, text, 8, self.clipboard)
+            self.change_property(requestor, name, 4, 32, struct.pack("<II", targets, kind))
+        elif target == kind:
+            self.change_property(requestor, name, kind, 8, data)
         else:
             name = 0
         answer = struct.pack("<BxHIIIII", 31, 0, time, requestor, selection, target, name) + bytes(8)
