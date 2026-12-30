@@ -1,5 +1,5 @@
 // Does what Mutter's remote desktop interface can't: enter characters that no key has,
-// tell whether what has the focus takes text, and fit the windows to a smaller screen.
+// tell whether what has the focus takes text, copy files, place the window of viewer/drag.py, and fit the windows to a smaller screen.
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import St from 'gi://St';
@@ -8,6 +8,8 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 const INTERFACE = `<node><interface name="viewer.Text">
   <method name="Commit"><arg type="s" direction="in"/><arg type="b" direction="out"/></method>
   <method name="Copy"><arg type="s" direction="in"/></method>
+  <method name="CopyData"><arg type="s" direction="in"/><arg type="ay" direction="in"/></method>
+  <method name="PlaceDrag"><arg type="i" direction="in"/><arg type="i" direction="in"/><arg type="ai" direction="out"/></method>
   <method name="Editable"><arg type="b" direction="out"/></method>
 </interface></node>`;
 
@@ -71,6 +73,22 @@ export default class Viewer {
     const clipboard = St.Clipboard.get_default();
     clipboard.set_text(St.ClipboardType.CLIPBOARD, text);
     clipboard.set_text(St.ClipboardType.PRIMARY, text);
+  }
+
+  CopyData(type, data) {
+    St.Clipboard.get_default().set_content(St.ClipboardType.CLIPBOARD, type, new GLib.Bytes(data));
+  }
+
+  // Puts the window next to where the files are to be dropped. Returns its middle, or nothing if it is not there.
+  PlaceDrag(x, y) {
+    const window = global.get_window_actors().map(actor => actor.meta_window).find(w => w.title === 'viewer-drag');
+    if (!window) return [];
+    const { width, height } = window.get_frame_rect(), screen = Main.layoutManager.primaryMonitor;
+    window.make_above();
+    window.move_frame(false, x + 16 + width < screen.width ? x + 16 : x - 16 - width,
+      Math.max(0, Math.min(screen.height - height, y - Math.round(height / 2))));
+    const placed = window.get_frame_rect();
+    return [placed.x + Math.round(placed.width / 2), placed.y + Math.round(placed.height / 2)];
   }
 
   Editable() {

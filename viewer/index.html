@@ -12,6 +12,7 @@
     background: #323639; color: #fff; box-shadow: 0 2px 8px #0008; opacity: 0; transition: opacity .3s; pointer-events: none }
   #toast.shown { opacity: 1 }
   #route { margin-right: auto }
+  .dropping #view::after { content: ''; position: absolute; inset: 0; border: 3px dashed #8ab4f8; background: #8ab4f822; pointer-events: none }
   #view { flex: 1; min-height: 0; position: relative; display: flex; justify-content: center; align-items: flex-start; overflow: hidden }
   #screen { flex: none; user-select: none; touch-action: pinch-zoom }
   #message { position: absolute; top: 40%; font-size: 16px; background: #202124; padding: 8px 16px; border-radius: 8px }
@@ -86,6 +87,10 @@ const JAPANESE = {
   'Sound': '音声',
   'Connected directly with WebRTC': 'WebRTCで直接接続しました',
   'Connected with WebSocket (through the tunnel). No WebRTC:': 'WebSocket(トンネル経由)で接続中です。WebRTCは未接続:',
+  'Sending:': '送信中:',
+  'Saved in the downloads folder:': 'ダウンロードフォルダーに保存しました:',
+  'The file could not be sent:': 'ファイルを送信できませんでした:',
+  'Folders can\'t be sent. Pack them into a ZIP file first.': 'フォルダーは送信できません。ZIPファイルにまとめてください。',
   'The microphone does not work:': 'マイクを使えません:',
 };
 const japanese = (new URLSearchParams(location.hash.slice(1)).get('lang') || navigator.language).startsWith('ja');  // docs/index.html passes it.
@@ -156,11 +161,11 @@ function announce(route, text) {
   announced = route;
   toast(text);
 }
-function toast(text) {
+function toast(text, time = 5000) {
   $('toast').textContent = text;
   $('toast').classList.add('shown');
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => $('toast').classList.remove('shown'), 5000);
+  toastTimer = setTimeout(() => $('toast').classList.remove('shown'), time);
 }
 
 class VideoLink {
@@ -324,7 +329,8 @@ class VideoLink {
   }
 
   send(data) {
-    if (this.direct()) this.input.send(data);
+    // WebRTC does not take big messages, such as a long text that is pasted.
+    if (this.direct() && data.length < 16000) this.input.send(data);
     else if (this.socket.readyState === WebSocket.OPEN) this.socket.send(data);
   }
 
@@ -647,6 +653,58 @@ keys.oninput = e => {
   else if (e.data) send({ type: 'text', text: e.data });
   resetKeys();
 };
-keys.onpaste = e => { e.preventDefault(); send({ type: 'paste', text: e.clipboardData.getData('text') }); };
+keys.onpaste = e => {
+  e.preventDefault();
+  const files = [...e.clipboardData.files], text = e.clipboardData.getData('text');
+  // Browsers turn a copied picture into image.png. Office programs add one to the text that is copied, which matters more.
+  const picture = files.length === 1 && files[0].type === 'image/png' && files[0].name === 'image.png' && text !== 'image.png';
+  if (files.length && !(picture && text)) sendFiles(files, { type: 'paste_files', picture });
+  else if (text) send({ type: 'paste', text });
+};
+
+// Files are saved in the downloads folder first, and then pasted or dropped from there.
+const PART = 8 << 20;
+let sending = Promise.resolve();
+function sendFiles(files, event) {
+  sending = sending.then(async () => {
+    const names = [];
+    for (const file of files) {
+      let { name } = file, offset = 0;
+      try {
+        do {
+          toast(`${t('Sending:')} ${file.name} ${file.size > PART ? `${Math.floor(offset / file.size * 100)}%` : ''}`, 60000);
+          const res = await fetch(`${location.pathname}upload?name=${encodeURIComponent(name)}&offset=${offset}`,
+            { method: 'POST', body: file.slice(offset, offset + PART) });
+          if (!res.ok) throw Error(res.status);
+          ({ name } = await res.json());  // Another one if there was such a file already.
+          offset += PART;
+        } while (offset < file.size);
+      } catch (e) {
+        return toast(`${t('The file could not be sent:')} ${file.name} (${e.message})`);
+      }
+      names.push(name);
+    }
+    toast(`${t('Saved in the downloads folder:')} ${names.join(', ')}`);
+    send({ ...event, names });
+  });
+}
+const hasFiles = e => e.dataTransfer?.types.includes('Files');
+let dragTimer;
+addEventListener('dragover', e => {
+  e.preventDefault();
+  e.dataTransfer.dropEffect = hasFiles(e) ? 'copy' : 'none';
+  document.documentElement.classList.toggle('dropping', hasFiles(e));
+  clearTimeout(dragTimer);  // This event repeats until the files leave the page.
+  dragTimer = setTimeout(() => document.documentElement.classList.remove('dropping'), 500);
+});
+addEventListener('drop', e => {
+  e.preventDefault();
+  document.documentElement.classList.remove('dropping');
+  if (!hasFiles(e)) return;
+  const folder = [...e.dataTransfer.items].some(item => item.webkitGetAsEntry?.()?.isDirectory);
+  if (folder) return toast(t('Folders can\'t be sent. Pack them into a ZIP file first.'));
+  sendFiles([...e.dataTransfer.files], { type: 'drop', ...position(e) });
+  focusKeys();
+});
 </script>
 </html>

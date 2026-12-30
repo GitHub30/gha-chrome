@@ -9,6 +9,9 @@ Opens Chrome or an Ubuntu GNOME desktop on a GitHub Actions runner in your brows
 - **By hand:** run "Chrome Tunnel" or "GNOME Tunnel" from the Actions tab and open the URL that it shows. Enter a password
   there, as anyone can read the URL in a public repository.
 
+Drop files onto the screen or paste them there to use them in Chrome or GNOME. They are also saved in its downloads folder. The
+other way does not work.
+
 ## Setting up the page
 
 The page `docs/index.html` is on GitHub Pages. It uses the Cloudflare Worker in `worker`, which holds the secret of a GitHub App
