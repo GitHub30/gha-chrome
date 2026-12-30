@@ -11,7 +11,7 @@ KEYSYMS = {
 }
 SHIFT = KEYSYMS["Shift"]
 MOTION, KEY_PRESS, KEY_RELEASE, BUTTON_PRESS, BUTTON_RELEASE = 6, 2, 3, 4, 5
-STRUCTURE_NOTIFY_MASK = 0x20000
+STRUCTURE_NOTIFY_MASK, PROPERTY_CHANGE_MASK = 0x20000, 0x400000
 
 
 def pad(data):
@@ -39,6 +39,8 @@ class Display:
         self.first_code, self.last_code = setup[26], setup[27]
         self.root, = struct.unpack_from("<I", setup, 32 + vendor + -vendor % 4 + setup[21] * 8)
         self.sequence, self.replies, self.atoms = 0, {}, {}
+        self.on_copy, self.copying = lambda text, picture: None, None
+        self.notified, self.changes, self.fixes_event = asyncio.Queue(), asyncio.Queue(), 0
         self.held, self.buttons, self.clipboard = set(), set(), ("UTF8_STRING", b"")
         self.task = asyncio.create_task(self.read())
         self.xtest = (await self.ask(98, 0, struct.pack("<Hxx", 5) + pad(b"XTEST")))[9]
@@ -47,6 +49,12 @@ class Display:
         await self.load_keys()
         self.window = self.next_id
         self.request(1, 0, struct.pack("<IIhhHHHHII", self.window, self.root, -1, -1, 1, 1, 0, 2, 0, 0))
+        self.request(2, 0, struct.pack("<III", self.window, 1 << 11, PROPERTY_CHANGE_MASK))
+        # Tells when a program copies something.
+        fixes = await self.ask(98, 0, struct.pack("<Hxx", 6) + pad(b"XFIXES"))
+        await self.ask(fixes[9], 0, struct.pack("<II", 1, 0))
+        self.request(fixes[9], 2, struct.pack("<III", self.window, await self.atom("CLIPBOARD"), 1))
+        self.fixes_event = fixes[10]
         self.settings_owned, self.serial = False, 0
 
     def request(self, opcode, detail, body):
@@ -74,6 +82,14 @@ class Display:
                         reply.set_exception(OSError(f"X error {packet[1]}"))
             elif kind == 30:
                 asyncio.create_task(self.hand_over(packet))
+            elif kind == 31:
+                self.notified.put_nowait(struct.unpack_from("<I", packet, 20)[0])
+            elif kind == 28 and not packet[16]:
+                self.changes.put_nowait(None)
+            elif kind == self.fixes_event and struct.unpack_from("<I", packet, 8)[0] not in (0, self.window):
+                if self.copying:
+                    self.copying.cancel()
+                self.copying = asyncio.create_task(self.copied())
 
     async def atom(self, name):
         if name not in self.atoms:
@@ -181,14 +197,55 @@ class Display:
         self.held, self.buttons = set(), set()
 
     # Clipboard
+    async def copied(self):
+        """Fetches what a program has copied."""
+        await asyncio.sleep(0.03)  # Some programs announce it several times.
+        targets = await self.fetch("TARGETS")
+        targets = struct.unpack(f"<{len(targets) // 4}I", targets)
+        if await self.atom("UTF8_STRING") in targets and (text := await self.fetch("UTF8_STRING")):
+            self.on_copy(text.decode(errors="replace"), None)
+        elif await self.atom("image/png") in targets and (picture := await self.fetch("image/png")):
+            self.on_copy(None, picture)
+
+    async def fetch(self, target):
+        while not self.notified.empty():
+            self.notified.get_nowait()
+        name = await self.atom("VIEWER_COPY")
+        self.request(24, 0, struct.pack("<IIIII", self.window, await self.atom("CLIPBOARD"), await self.atom(target), name, 0))
+        if not await asyncio.wait_for(self.notified.get(), 3):
+            return b""
+        while not self.changes.empty():
+            self.changes.get_nowait()
+        kind, data = await self.take_property(name)
+        if kind != await self.atom("INCR"):
+            return data
+        parts = []  # Long data comes piece by piece, each after the one before was taken.
+        while True:
+            await asyncio.wait_for(self.changes.get(), 3)
+            _, data = await self.take_property(name)
+            if not data:
+                return b"".join(parts)
+            parts.append(data)
+
+    async def take_property(self, name):
+        reply = await self.ask(20, 1, struct.pack("<IIIII", self.window, name, 0, 0, 1 << 26))
+        kind, _, count = struct.unpack_from("<III", reply, 8)
+        return kind, reply[32 : 32 + count * reply[1] // 8]
+
     async def paste(self, text):
         await self.paste_data("UTF8_STRING", text.encode())
 
     async def paste_data(self, kind, data):
-        self.clipboard = kind, data
         # Shift+Insert also works in terminals, which take the primary selection then.
-        for selection in ("CLIPBOARD", "PRIMARY"):
+        await self.offer(kind, data, "CLIPBOARD", "PRIMARY")
+        await self.press_paste()
+
+    async def offer(self, kind, data, *selections):
+        self.clipboard = kind, data
+        for selection in selections:
             self.request(22, 0, struct.pack("<III", self.window, await self.atom(selection), 0))
+
+    async def press_paste(self):
         held = [code for code in self.held if code in (self.find_key(KEYSYMS["Control"])[0], self.find_key(SHIFT)[0])]
         for code in held:
             self.fake(KEY_RELEASE, code)
@@ -199,6 +256,12 @@ class Display:
         for code in held:
             self.fake(KEY_PRESS, code)
         self.held.update(held)
+
+    async def paste_own(self, text):
+        """Pastes what a program here has copied, with all its formats. The text is for terminals."""
+        if text:
+            await self.offer("UTF8_STRING", text.encode(), "PRIMARY")
+        await self.press_paste()
 
     async def hand_over(self, event):
         time, _, requestor, selection, target, name = struct.unpack_from("<IIIIII", event, 4)

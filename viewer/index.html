@@ -186,7 +186,8 @@ class VideoLink {
     this.socket.onopen = () => this.tryDirectly(Math.max(0, directRetryAt - Date.now()));
     this.socket.onmessage = ({ data }) => {
       if (typeof data !== 'string') return this.receive(data);
-      const { answer, editable, windows, pong } = JSON.parse(data);
+      const { answer, editable, windows, pong, copied } = JSON.parse(data);
+      if (copied !== undefined) return takeCopy(copied);
       if (pong !== undefined) return this.answered(pong);
       if (windows !== undefined) {
         // The first one comes once the server is done preparing, which should not count as delay.
@@ -627,6 +628,7 @@ function key(down, e) {
   e.preventDefault();
   // The virtual display repeats held keys itself.
   if (!e.repeat) send({ type: 'key', key: e.key, down });
+  if (down && (e.ctrlKey || e.metaKey) && /^[cx]$/i.test(e.key)) copyAsked = performance.now();
 }
 keys.onkeydown = e => key(true, e);
 keys.onkeyup = e => key(false, e);
@@ -653,9 +655,30 @@ keys.oninput = e => {
   else if (e.data) send({ type: 'text', text: e.data });
   resetKeys();
 };
+// What is copied on the screen also goes to the viewer's clipboard, as that is what Ctrl+V takes.
+let copyAsked = -Infinity, ownText, retryCopy;
+async function takeCopy(text) {
+  copyAsked = -Infinity;
+  ownText = text ? plain(text) : undefined;
+  // The picture is only fetched by Chrome once it may be written.
+  const write = () => text ? navigator.clipboard.writeText(text)
+    : navigator.clipboard.write([new ClipboardItem({ 'image/png': fetch(`${location.pathname}copied.png`).then(res => res.blob()) })]);
+  // Stays until the viewer's clipboard has it. Browsers only allow that right after a click or a key. Otherwise they ask or refuse.
+  const retry = retryCopy = () => write().then(() => { if (retryCopy === retry) retryCopy = undefined; }, () => {});
+  if (!document.hasFocus()) retryCopy = undefined;
+  else if (navigator.userActivation?.isActive !== false) retry();
+}
+for (const type of ['keydown', 'pointerup']) addEventListener(type, () => retryCopy?.(), true);
+addEventListener('blur', () => { retryCopy = undefined; });  // Something newer may be copied elsewhere.
+const plain = text => text.replace(/\r\n/g, '\n');  // Windows changes the line ends.
+
 keys.onpaste = e => {
   e.preventDefault();
   const files = [...e.clipboardData.files], text = e.clipboardData.getData('text');
+  // What was copied on the screen is still there, with its formatting. Right after Ctrl+C it may not have arrived here yet.
+  if (retryCopy || performance.now() - copyAsked < 1000) return send({ type: 'paste_own', text: '' });
+  if (text && plain(text) === ownText) return send({ type: 'paste_own', text });
+  ownText = undefined;
   // Browsers turn a copied picture into image.png. Office programs add one to the text that is copied, which matters more.
   const picture = files.length === 1 && files[0].type === 'image/png' && files[0].name === 'image.png' && text !== 'image.png';
   if (files.length && !(picture && text)) sendFiles(files, { type: 'paste_files', picture });

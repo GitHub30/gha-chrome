@@ -41,6 +41,7 @@ STUN_SERVERS = ["stun:stun.cloudflare.com:3478", "stun:stun.l.google.com:19302"]
 SOUND = os.environ.get("SOUND")
 SOUND_NUMBER = 0xFFFFFFFF  # Marks sound among the numbered video frames in the tunnel.
 CHUNK = 16 * 1024  # Largest message that every WebRTC implementation accepts.
+MAX_TEXT = 1 << 22  # Of what is copied to the viewer.
 MAX_PICTURE = 15 << 20  # What fits into an X11 request. Bigger ones are pasted as a file.
 GNOME = bool(os.environ.get("GNOME"))
 PAGE = pathlib.Path(__file__).with_name("index.html").read_bytes()
@@ -123,7 +124,7 @@ def ws_frame(opcode, payload, masked=False):
     return head + (bytes(4) if masked else b"") + payload
 
 
-async def ws_read(reader, limit=1 << 20):
+async def ws_read(reader, limit=1 << 24):
     """Returns (opcode, payload) of one message."""
     kind, message = 0, b""
     while True:
@@ -200,7 +201,7 @@ class Browser:
         self.send("Target.setDiscoverTargets", {"discover": True})
         try:
             while True:
-                opcode, data = await ws_read(reader, 1 << 24)
+                opcode, data = await ws_read(reader)
                 if opcode == 8:
                     return
                 if opcode == 1:
@@ -350,6 +351,9 @@ class Input:
 
     async def on_paste(self, event):
         await self.display.paste(event["text"])
+
+    async def on_paste_own(self, event):
+        await self.display.paste_own(event["text"])
 
     async def on_paste_files(self, event):
         paths = [await asyncio.to_thread(uploaded, name) for name in event["names"]]
@@ -541,6 +545,7 @@ def background(work):
 browser = gnome.Gnome() if GNOME else Browser()
 sound = Sound()
 display = None
+copied_picture = b""
 current_video = None  # Only one viewer can choose the screen size, so the latest one wins.
 
 
@@ -592,6 +597,16 @@ async def video(headers, query, reader, writer):
     browser.on_windows = lambda: answer({"windows": len(set(browser.windows.values()))})
     browser.on_windows()
     direct = Direct(on_message)
+
+    def on_copy(text, picture):
+        global copied_picture
+        if text and len(text) <= MAX_TEXT:
+            answer({"copied": text})
+        elif picture:
+            copied_picture = picture
+            answer({"copied": None})
+
+    display.on_copy = on_copy
 
     def send_sound(packet):
         # Late sound is of no use, so leave it out when the tunnel is congested.
@@ -652,6 +667,8 @@ async def video(headers, query, reader, writer):
         if GNOME and current_video is writer:
             await browser.stop()
         display.release()
+        if current_video is writer:
+            display.on_copy = lambda text, picture: None
         await direct.close()
         if current_video is writer:
             current_video, browser.on_windows, sound.send = None, lambda: None, lambda packet: None
@@ -676,6 +693,8 @@ async def handle(reader, writer):
         elif path == "upload" and request.startswith("POST "):
             name = await upload(headers, query, reader)
             writer.write(response("200 OK", json.dumps({"name": name}).encode(), "application/json"))
+        elif path == "copied.png":
+            writer.write(response("200 OK", copied_picture, "image/png"))
         elif path == "":
             writer.write(response("200 OK", PAGE))
         else:
