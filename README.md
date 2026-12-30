@@ -9,8 +9,8 @@ Opens Chrome or an Ubuntu GNOME desktop on a GitHub Actions runner in your brows
 - **By hand:** run "Chrome Tunnel" or "GNOME Tunnel" from the Actions tab and open the URL that it shows. Enter a password
   there, as anyone can read the URL in a public repository.
 
-Drop files onto the screen or paste them there to use them in Chrome or GNOME. They are also saved in its downloads folder. The
-other way does not work.
+Drop files onto the screen or paste them there to use them in Chrome or GNOME. They are also saved in its downloads folder.
+Text and pictures that you copy there are also in your own clipboard.
 
 ## Setting up the page
 

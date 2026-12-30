@@ -1,13 +1,16 @@
 // Does what Mutter's remote desktop interface can't: enter characters that no key has,
-// tell whether what has the focus takes text, copy files, place the window of viewer/drag.py, and fit the windows to a smaller screen.
+// tell whether what has the focus takes text, copy and tell what was copied, place the window of viewer/drag.py, and fit the windows to a smaller screen.
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
+import Meta from 'gi://Meta';
 import St from 'gi://St';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 const INTERFACE = `<node><interface name="viewer.Text">
   <method name="Commit"><arg type="s" direction="in"/><arg type="b" direction="out"/></method>
   <method name="Copy"><arg type="s" direction="in"/></method>
+  <method name="CopyPrimary"><arg type="s" direction="in"/></method>
+  <method name="WaitForCopy"><arg type="s" direction="out"/><arg type="ay" direction="out"/></method>
   <method name="CopyData"><arg type="s" direction="in"/><arg type="ay" direction="in"/></method>
   <method name="PlaceDrag"><arg type="i" direction="in"/><arg type="i" direction="in"/><arg type="ai" direction="out"/></method>
   <method name="Editable"><arg type="b" direction="out"/></method>
@@ -18,6 +21,10 @@ export default class Viewer {
     this.service = Gio.DBusExportedObject.wrapJSObject(INTERFACE, this);
     this.service.export(Gio.DBus.session, '/viewer/Text');
     this.dock = new Gio.Settings({ schema_id: 'org.gnome.shell.extensions.dash-to-dock' });
+    this.selection = global.display.get_selection();
+    this.copied = this.selection.connect('owner-changed', (_, type, source) => {
+      if (type === Meta.SelectionType.SELECTION_CLIPBOARD && source && !this.copying) this.tellCopy(source instanceof Meta.SelectionSourceMemory);
+    });
     // Windows of a big screen would stick out of a phone's.
     this.resized = Main.layoutManager.connect('monitors-changed', () => this.fit());
     this.created = global.display.connect('window-created', (_, window) => {
@@ -36,6 +43,7 @@ export default class Viewer {
 
   disable() {
     this.service.unexport();
+    this.selection.disconnect(this.copied);
     Main.layoutManager.disconnect(this.resized);
     global.display.disconnect(this.created);
     if (this.fitting) GLib.Source.remove(this.fitting);
@@ -70,13 +78,41 @@ export default class Viewer {
   }
 
   Copy(text) {
-    const clipboard = St.Clipboard.get_default();
-    clipboard.set_text(St.ClipboardType.CLIPBOARD, text);
-    clipboard.set_text(St.ClipboardType.PRIMARY, text);
+    this.copying = true;
+    St.Clipboard.get_default().set_text(St.ClipboardType.CLIPBOARD, text);
+    this.copying = false;
+    this.CopyPrimary(text);
+  }
+
+  CopyPrimary(text) {
+    St.Clipboard.get_default().set_text(St.ClipboardType.PRIMARY, text);
+  }
+
+  // Answers once a program copies something: with the text, or else a picture.
+  WaitForCopyAsync(_, invocation) {
+    this.waiting = invocation;
+  }
+
+  // GNOME itself takes over what was copied when its program ends. That is nothing new.
+  tellCopy(takenOver) {
+    const clipboard = St.Clipboard.get_default(), type = St.ClipboardType.CLIPBOARD;
+    const tell = (text, picture) => {
+      const last = text || picture.length;
+      if (takenOver && last === this.last) return;
+      this.last = last;
+      this.waiting?.return_value(new GLib.Variant('(say)', [text, picture]));
+      this.waiting = null;
+    };
+    clipboard.get_text(type, (_, text) => {
+      if (text) tell(text, []);
+      else if (clipboard.get_mimetypes(type).includes('image/png')) clipboard.get_content(type, 'image/png', (_, bytes) => tell('', bytes.toArray()));
+    });
   }
 
   CopyData(type, data) {
+    this.copying = true;
     St.Clipboard.get_default().set_content(St.ClipboardType.CLIPBOARD, type, new GLib.Bytes(data));
+    this.copying = false;
   }
 
   // Puts the window next to where the files are to be dropped. Returns its middle, or nothing if it is not there.
